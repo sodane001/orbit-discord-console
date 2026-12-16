@@ -59,11 +59,13 @@ function convert(wave) {
     const pos = (j * rate) / 48000,
       i = Math.floor(pos),
       t = pos - i
-    const a = raw.readInt16LE(i * step),
-      b = raw.readInt16LE(Math.min(n - 1, i + 1) * step)
-    const value = Math.round(a + (b - a) * t)
-    result.writeInt16LE(value, j * 4)
-    result.writeInt16LE(value, j * 4 + 2)
+    const next = Math.min(n - 1, i + 1)
+    for (let channel = 0; channel < 2; channel++) {
+      const offset = step === 4 ? channel * 2 : 0
+      const a = raw.readInt16LE(i * step + offset),
+        b = raw.readInt16LE(next * step + offset)
+      result.writeInt16LE(Math.round(a + (b - a) * t), j * 4 + channel * 2)
+    }
   }
   return result
 }
