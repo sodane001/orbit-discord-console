@@ -8,16 +8,23 @@ function chatText(m, names) {
   if (m.author.bot || m.webhookId || m.system || !m.content) return ''
   const content = String(m.cleanContent || m.content)
     .replace(/```[\s\S]*?```/g, ' コード ')
+    .replace(/\|\|[\s\S]*?\|\|/g, ' ［スポイラー］ ')
+    .replace(/<t:\d+(?::[tTdDfFR])?>/g, ' 時刻 ')
     .replace(/https?:\/\/\S+/gi, ' リンク ')
     .replace(/<a?:(\w+):\d+>/g, ' $1 ')
     .replace(/<[@#][!&]?\d+>/g, ' メンション ')
     .replace(/\s+/g, ' ')
     .trim()
   if (!content) return ''
+  // Truncate by code point so surrogate pairs are never split.
+  const chars = Array.from(content)
   return (
-    (names ? String(m.member?.displayName || m.author.username).slice(0, 32) + 'さん、' : '') +
-    content.slice(0, 120) +
-    (content.length > 120 ? '、以下省略' : '')
+    (names
+      ? Array.from(String(m.member?.displayName || m.author.username)).slice(0, 32).join('') +
+        'さん、'
+      : '') +
+    chars.slice(0, 120).join('') +
+    (chars.length > 120 ? '、以下省略' : '')
   )
 }
 class VoiceRoom {

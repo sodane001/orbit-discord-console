@@ -60,6 +60,26 @@ test('Reader ignores bots, webhooks, system messages, empty content and shortens
   assert.equal(chatText({ ...sample, content: '確認 https://example.org' }, true), 'みきさん、確認 リンク')
   assert.match(chatText({ ...sample, content: 'あ'.repeat(200) }), /以下省略$/)
 })
+test('Reader hides spoiler text and timestamp markup instead of reading them aloud', () => {
+  assert.equal(
+    chatText({ ...sample, content: '秘密は ||答えは42|| です' }, true),
+    'みきさん、秘密は ［スポイラー］ です',
+  )
+  assert.equal(
+    chatText({ ...sample, content: '開始は <t:1767225600:R> です' }, true),
+    'みきさん、開始は 時刻 です',
+  )
+  assert.equal(chatText({ ...sample, content: '<t:1767225600>' }), '時刻')
+})
+test('Reader truncation never splits a surrogate pair', () => {
+  const body = chatText({ ...sample, content: 'あ'.repeat(119) + '😀' + 'い'.repeat(10) })
+  assert.equal(body, 'あ'.repeat(119) + '😀、以下省略')
+  const name = chatText(
+    { ...sample, member: { displayName: 'あ'.repeat(31) + '😀x' }, content: 'hi' },
+    true,
+  )
+  assert.equal(name, 'あ'.repeat(31) + '😀さん、hi')
+})
 test('Chat is scoped, encrypted channel session switches reset queue and inputs', async (t) => {
   const { room, fake } = roomFixture(t)
   room.setAuto('chat', { names: true })
