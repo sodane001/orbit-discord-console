@@ -144,6 +144,25 @@ test('Indexed search is channel scoped and paginates on total_results not page l
     /3 秒/,
   )
 })
+test('Search shows only hit messages, not the surrounding context group', async () => {
+  const api = {
+    get: async () => ({
+      messages: [
+        [entry(1), { ...entry(2), hit: true }, entry(3)],
+        [{ ...entry(4), channel_id: 'other', hit: true }],
+        [entry(5), entry(6)],
+      ],
+      total_results: 3,
+    }),
+  }
+  const result = await readHistory(api, c, me, { query: { mode: 'search', term: '行' } }, true)
+  // Context around the hit is dropped, other channels stay excluded, and a
+  // group without any hit flag is kept as-is for backward compatibility.
+  assert.deepEqual(
+    result.items.map((m) => m.id),
+    [entry(2).id, entry(5).id, entry(6).id],
+  )
+})
 test('Date jump uses an exclusive cutoff and pins use their own cursor', async () => {
   const until = Date.parse('2026-12-16T00:00:00+09:00')
   const api = {

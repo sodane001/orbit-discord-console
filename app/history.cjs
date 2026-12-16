@@ -181,7 +181,14 @@ async function readHistory(api, c, me, p, content) {
           Math.max(2, Math.ceil(data.retry_after || 0)) +
           ' 秒ほど待ってから再検索してください。',
       )
-    raw = data.messages.flat().filter((m) => m.channel_id === c.id)
+    // Search results group each hit with surrounding context messages;
+    // only the matched messages carry hit: true, so drop the context.
+    raw = data.messages
+      .flatMap((group) => {
+        const hits = group.filter((m) => m.hit === true)
+        return hits.length ? hits : group
+      })
+      .filter((m) => m.channel_id === c.id)
     total = data.total_results
     indexing = !!data.doing_deep_historical_index
     next = offset + 25
