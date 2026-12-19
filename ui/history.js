@@ -1,4 +1,11 @@
-import { bodyText, postText, emptyPost, canReadHistory } from './message'
+import {
+  bodyText,
+  postText,
+  emptyPost,
+  canReadHistory,
+  canPreviewAttachment,
+  isSpoilerAttachment,
+} from './message'
 import {
   History,
   CalendarDays,
@@ -166,7 +173,7 @@ export function createHistory({
     return (m.files || [])
       .map((file, i) => {
         const f = typeof file === 'string' ? { name: file } : file
-        const preview = f.image && !f.name.startsWith('SPOILER_')
+        const preview = canPreviewAttachment(f)
         return `<button class="fileChip" data-do="histFile" data-id="${m.id}-${i}">${icon(f.image ? Image : FileText, 16)}<span>${esc(f.name)}</span><small>${f.size != null ? size(f.size) : ''}</small>${preview ? '<small>表示</small>' : ''}</button>`
       })
       .join('')
@@ -581,18 +588,24 @@ export function createHistory({
         close()
         return replacePost(post)
       }
-      case 'histFile': {
+      case 'histFile':
+      case 'histRevealFile': {
         const [key, n] = id.split('-'),
           message = get(key),
-          file = message.files[+n]
-        const image = file.image
+          file = message.files[+n],
+          spoiler = isSpoilerAttachment(file),
+          revealed = a === 'histRevealFile'
+        const image = canPreviewAttachment(file, revealed)
           ? `<img src="${esc(file.image)}" class="filePreview" alt="画像を取得できません。Discord で投稿を確認してください。">`
-          : ''
+          : spoiler && file.image
+            ? '<p>スポイラー画像のため、プレビューを伏せています。</p>' +
+              btn('histRevealFile', 'スポイラーを表示', Image, 'soft', id)
+            : ''
         return dialog(
           file.name,
           image + '<small>' + size(file.size) + '</small>',
           btn('histOpen', 'Discord で投稿を開く', ExternalLink, 'primary', key, !!demo),
-          !!image,
+          canPreviewAttachment(file, revealed),
         )
       }
       case 'histMore':
