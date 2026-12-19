@@ -11,6 +11,19 @@ test('No accidental mentions or filesystem paths in message payloads', () => {
   assert.throws(() => messageData({ content: ' ' }))
   assert.throws(() => messageData({ file: { bytes: 'some file path' } }))
   assert.throws(() => messageData({ content: 'a'.repeat(2001) }))
+  assert.throws(
+    () => messageData({ file: { bytes: new Uint8Array(), name: 'empty.txt' } }),
+    /0 バイト/,
+  )
+  assert.throws(() => messageData({ file: { bytes: new Uint8Array([1]) } }), /ファイル名/)
+  assert.throws(
+    () => messageData({ file: { bytes: new Uint8Array([1]), name: 42 } }),
+    /ファイル名/,
+  )
+  assert.throws(
+    () => messageData({ file: { bytes: new Uint8Array([1]), name: '   ' } }),
+    /ファイル名/,
+  )
 })
 test('Guild changes retain unrelated features and exclude ownership transfer', () => {
   const data = guildPatch(

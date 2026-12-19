@@ -98,10 +98,10 @@ function messageData(p) {
   const data = { content, allowedMentions: { parse: [], repliedUser: false } }
   if (p.file) {
     const f = p.file
-    check(
-      f.bytes instanceof Uint8Array && f.bytes.length <= 10 * 1024 * 1024,
-      '添付は 10 MB 以下にしてください。',
-    )
+    check(f.bytes instanceof Uint8Array, '添付ファイルを確認してください。')
+    check(f.bytes.length > 0, '0 バイトのファイルは添付できません。')
+    check(f.bytes.length <= 10 * 1024 * 1024, '添付は 10 MB 以下にしてください。')
+    check(typeof f.name === 'string' && f.name.trim(), '添付ファイル名を確認してください。')
     data.files = [{ attachment: Buffer.from(f.bytes), name: f.name.replace(/[\\/]/g, '_') }]
   }
   return data

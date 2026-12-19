@@ -539,6 +539,7 @@ export function createHistory({
         const content = value('histBody').trim(),
           f = $('#histFile').files[0]
         if (!content && !f) throw Error('本文かファイルを指定してください。')
+        if (f?.size === 0) throw Error('0 バイトのファイルは添付できません。')
         if (f?.size > 10 * 1024 * 1024) throw Error('添付は 10 MB 以下にしてください。')
         const p = { content, channel, reply: reply?.id }
         if (f) p.file = { bytes: new Uint8Array(await f.arrayBuffer()), name: f.name }
