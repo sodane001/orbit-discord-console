@@ -1,4 +1,8 @@
 export const canReadHistory = (user) => user.historyContent ?? user.content
+export const isSpoilerAttachment = (file) =>
+  typeof file?.name === 'string' && file.name.startsWith('SPOILER_')
+export const canPreviewAttachment = (file, revealed = false) =>
+  !!file?.image && (!isSpoilerAttachment(file) || revealed)
 
 function visible(text) {
   return /[^\s\u200B-\u200D\u2060]/u.test(text || '') ? text : ''

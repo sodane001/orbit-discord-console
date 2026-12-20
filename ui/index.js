@@ -1694,6 +1694,7 @@ async function action(a, id) {
       const content = value('body').trim(),
         f = $('#file').files[0]
       if (!content && !f) throw Error('本文またはファイルを指定してください。')
+      if (f?.size === 0) throw Error('0 バイトのファイルは添付できません。')
       if (f?.size > 10 * 1024 * 1024) throw Error('添付は 10 MB 以下にしてください。')
       const p = { channel: dest, content }
       if (f) p.file = { name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) }
