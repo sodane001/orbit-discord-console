@@ -1,5 +1,5 @@
 const isEqual = (a, b) => JSON.stringify(a) === JSON.stringify(b)
-const mask = (1n << 11n) | (1n << 34n) | (1n << 35n) | (1n << 38n) // SendMessages, thread creation, SendMessagesInThreads
+const mask = (1n << 11n) | (1n << 35n) | (1n << 36n) | (1n << 38n) // SendMessages, thread creation, SendMessagesInThreads
 function readRule(c, guild) {
   const o = c.overwrites?.find((o) => o.id === guild && o.type === 0)
   return o ? { allow: String(o.allow), deny: String(o.deny) } : null
