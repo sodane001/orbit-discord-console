@@ -1,10 +1,15 @@
 const { app, BrowserWindow, ipcMain, shell, safeStorage, session, clipboard, dialog } = require('electron')
 const bouyomi = require('./bouyomi.cjs')
 const path = require('node:path')
-const fs = require('node:fs')
 const { pathToFileURL } = require('node:url')
-const { ConsoleBot, readableError } = require('./service.cjs')
+const { readableError, perm } = require('./service.cjs')
 const speech = require('./speech.cjs')
+const { Store } = require('./store.cjs')
+const { Accounts } = require('./accounts.cjs')
+const { Desktop } = require('./desktop.cjs')
+const { Updates } = require('./updates.cjs')
+let desktop
+let updates
 let micRequest
 function trusted(event) {
   return (
@@ -13,8 +18,16 @@ function trusted(event) {
     event.senderFrame?.url === entry
   )
 }
+function speakerAllowed(webContents, permission) {
+  return (
+    permission === 'speaker-selection' &&
+    !!webContents &&
+    webContents === win?.webContents &&
+    webContents.getURL() === entry
+  )
+}
 function micAllowed(webContents, permission) {
-  const r = bot.voices.get(micRequest?.guild)
+  const r = accounts.current?.voices.get(micRequest?.guild)
   return (
     permission === 'media' &&
     webContents === win?.webContents &&
@@ -25,16 +38,30 @@ function micAllowed(webContents, permission) {
   )
 }
 const entry = pathToFileURL(path.join(__dirname, 'index.html')).href
-let win,
-  file,
-  busy = false
-const bot = new ConsoleBot((event, data) => {
+let win, accounts, busy
+function resetRenderer() {
+  // A reload abandons the old renderer's IPC calls. Their deferred replies must
+  // neither block startup nor unlock a command belonging to the new renderer.
+  busy = null
+  micRequest = null
+  accounts.closeAll()
+}
+function emit(event, data) {
   if (win && !win.isDestroyed()) win.webContents.send('update', event, data)
-})
-function forget() {
-  fs.rmSync(file, { force: true })
+}
+function silence(mode = 'audio') {
+  micRequest = null
+  emit('quiet', mode)
+  accounts.silence(mode)
+}
+function checkSaved() {
+  if (!accounts.hasSaved && desktop.options.reconnect)
+    desktop.save({ ...desktop.options, reconnect: false }, false)
 }
 async function dispatch(op, p) {
+  const bot = accounts.current
+  if (p.account && accounts.active !== p.account)
+    throw Error('接続先の Bot が変わりました。操作をやり直してください。')
   switch (op) {
     case 'copyText':
       if (typeof p.text !== 'string' || p.text.length > 12000)
@@ -44,7 +71,7 @@ async function dispatch(op, p) {
     case 'openPost': {
       if (
         ![p.guild, p.channel, p.message].every((v) => typeof v === 'string' && /^\d{15,22}$/.test(v)) ||
-        !bot.client?.guilds.cache.get(p.guild)?.channels.cache.get(p.channel)?.viewable
+        !bot?.client?.guilds.cache.get(p.guild)?.channels.cache.get(p.channel)?.viewable
       )
         throw Error('この投稿は開けません。')
       return shell.openExternal('https://discord.com/channels/' + p.guild + '/' + p.channel + '/' + p.message)
@@ -69,91 +96,108 @@ async function dispatch(op, p) {
     case 'preview':
       return speech.synth(p)
     case 'prepareMic': {
-      const room = bot.voices.get(p.guild)
-      if (!room || room.session !== p.session || !room.canSpeak())
+      const room = bot?.voices.get(p.guild)
+      if (!room || room.session !== p.session || (!p.probe && !room.canSpeak()))
         throw Error('接続と発言権限を確認してください。')
       micRequest = { guild: p.guild, session: p.session, until: Date.now() + 25000 }
       return
     }
+    case 'endProbe':
+      micRequest = null
+      return
     case 'init': {
-      const saved = fs.existsSync(file)
-      let intents = {}
-      if (saved)
-        try {
-          const { members, content } = JSON.parse(safeStorage.decryptString(fs.readFileSync(file)))
-          intents = { members: !!members, content: !!content }
-        } catch {}
-      return { saved, ...intents, version: app.getVersion(), perm: require('./service.cjs').perm }
+      const profiles = accounts.list()
+      const saved = accounts.hasSaved
+      const profile = profiles.find((item) => item.saved)
+      return {
+        saved,
+        profiles,
+        unreadable: !!accounts.unreadable,
+        members: profile?.members,
+        content: profile?.content,
+        version: app.getVersion(),
+        desktop: desktop.status(saved),
+        perm,
+      }
     }
+    case 'desktop':
+      return desktop.status(accounts.hasSaved)
+    case 'saveDesktop': {
+      const status = desktop.save(p, accounts.hasSaved)
+      updates.configure(status.updates)
+      return status
+    }
+    case 'updateStatus':
+      return updates.status()
+    case 'updateApp':
+      return updates.run(p.action)
     case 'portal':
       return shell.openExternal('https://discord.com/developers/applications')
     case 'botPortal': {
-      const id = bot.client?.user?.id
+      const id = bot?.client?.user?.id
       if (!/^\d{15,22}$/.test(id)) throw Error('Bot に接続してください。')
       return shell.openExternal('https://discord.com/developers/applications/' + id + '/bot')
     }
     case 'invite': {
-      const id = bot.client?.user?.id
+      const id = bot?.client?.user?.id
       if (!id) throw Error('Bot に接続してください。')
       return shell.openExternal(
         'https://discord.com/oauth2/authorize?client_id=' + id + '&scope=bot&permissions=8',
       )
     }
+    case 'accounts':
+      return accounts.list()
+    case 'activate':
+      return accounts.activate(p.id)
     case 'forget':
-      return forget()
+      accounts.forget(p.id)
+      checkSaved()
+      return accounts.list()
     case 'logout':
-      return bot.close()
+      return accounts.close(p.id || accounts.active)
+    case 'logoutAll':
+      return accounts.closeAll()
+    case 'connectSaved':
+      return accounts.connectSaved()
     case 'connect': {
-      let config = p
-      if (p.saved) {
-        try {
-          config = JSON.parse(safeStorage.decryptString(fs.readFileSync(file)))
-          config.members = p.members
-          config.content = p.content
-        } catch {
-          throw Error('保存した情報を読み出せません。削除して再入力してください。')
-        }
-      }
-      const { token, members, content } = config
-      if (typeof token !== 'string' || !token.trim()) throw Error('Bot トークンを入力してください。')
-      const info = await bot.connect(token.trim(), !!members, !!content)
-      try {
-        if (p.save || p.saved) {
-          const data = safeStorage.encryptString(JSON.stringify({ token: token.trim(), members, content }))
-          fs.writeFileSync(file, data)
-        } else forget()
-      } catch {
-        info.warning = '接続情報の保存・更新に失敗しました。'
-      }
+      const info = await accounts.connect(p)
+      checkSaved()
       return info
     }
     default:
+      if (!bot) throw Error('Bot に接続してください。')
       return bot.run(op, p)
   }
 }
 if (!app.requestSingleInstanceLock()) app.quit()
 else {
   app.setAppUserModelId('jp.orbit.discordconsole')
-  app.on('second-instance', () => {
-    win?.restore()
-    win?.focus()
-  })
   app.whenReady().then(() => {
-    file = path.join(app.getPath('userData'), 'connection.bin')
+    const store = new Store(path.join(app.getPath('userData'), 'workspace'), safeStorage)
+    accounts = new Accounts({
+      file: path.join(app.getPath('userData'), 'connection.bin'),
+      codec: safeStorage,
+      store,
+      emit,
+      disconnect: (id, name) => desktop?.disconnected(id, name),
+    })
     session.defaultSession.setPermissionRequestHandler((c, p, cb, d) => {
-      cb(micAllowed(c, p) && d.mediaTypes?.length === 1 && d.mediaTypes[0] === 'audio')
+      cb(
+        speakerAllowed(c, p) ||
+          (micAllowed(c, p) && d.mediaTypes?.length === 1 && d.mediaTypes[0] === 'audio'),
+      )
     })
     session.defaultSession.setPermissionCheckHandler(
-      (c, p, _origin, d) => micAllowed(c, p) && d.mediaType !== 'video',
+      (c, p, _origin, d) => speakerAllowed(c, p) || (micAllowed(c, p) && d.mediaType !== 'video'),
     )
     ipcMain.on('microphone', (event, guild, id, pcm) => {
       if (!trusted(event)) return
-      const room = bot.voices.get(guild)
+      const room = accounts.current?.voices.get(guild)
       if (room && room.session === id) room.accept(pcm)
     })
     ipcMain.on('quiet', (event, guild, id, all) => {
       if (!trusted(event)) return
-      const room = bot.voices.get(guild)
+      const room = accounts.current?.voices.get(guild)
       if (!room || room.session !== id) return
       micRequest = null
       room.setMic(false)
@@ -166,14 +210,22 @@ else {
     })
     ipcMain.handle('orbit', async (event, op, p = {}) => {
       if (!trusted(event)) return { error: '操作を許可できません。' }
+      if (op === 'draft' || op === 'endProbe') {
+        try {
+          return { data: await dispatch(op, p) }
+        } catch (e) {
+          return { error: readableError(e) }
+        }
+      }
       if (busy) return { error: '処理中です。少し待ってからもう一度お試しください。' }
-      busy = true
+      const command = Symbol()
+      busy = command
       try {
         return { data: await dispatch(op, p) }
       } catch (e) {
         return { error: readableError(e) }
       } finally {
-        busy = false
+        if (busy === command) busy = null
       }
     })
     win = new BrowserWindow({
@@ -194,17 +246,27 @@ else {
       },
     })
     win.removeMenu()
-    win.webContents.on('render-process-gone', () => bot.close())
-    win.webContents.on('did-start-loading', () => {
-      if (bot.client) bot.close()
-    })
+    desktop = new Desktop(require('electron'), store, win, silence)
+    updates = new Updates(
+      app.isPackaged && process.platform === 'win32' ? require('electron-updater').autoUpdater : null,
+      app.getVersion(),
+      emit,
+    )
+    updates.configure(desktop.options.updates)
+    // Quitting from the tray or the updater skips window-all-closed. Flush
+    // drafts and statistics on explicit quit and on a Windows session end.
+    const shutdown = () => {
+      updates.dispose()
+      accounts.closeAll()
+    }
+    app.once('will-quit', shutdown)
+    win.once('session-end', shutdown)
+    win.webContents.on('render-process-gone', resetRenderer)
+    win.webContents.on('did-start-loading', resetRenderer)
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     win.webContents.on('will-navigate', (e) => e.preventDefault())
     win.once('ready-to-show', () => win.show())
     win.loadURL(entry)
   })
-  app.on('window-all-closed', () => {
-    bot.close()
-    app.quit()
-  })
+  app.on('window-all-closed', () => app.quit())
 }

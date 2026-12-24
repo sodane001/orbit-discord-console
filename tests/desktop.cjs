@@ -2,16 +2,47 @@ const { _electron } = require('playwright-core')
 const path = require('node:path')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
+const { randomUUID } = require('node:crypto')
 const packaged = process.argv[2]
 const out = path.resolve('build')
+async function checkHistoryToolbar(page) {
+  const targets = await page
+    .locator('.histSend button:not([hidden]), #histSummary [data-do="histBatch"]')
+    .evaluateAll((buttons) =>
+      buttons
+        .filter((el) => el.checkVisibility())
+        .map((el) => {
+          const { left, right, top, bottom } = el.getBoundingClientRect()
+          const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2)
+          return { id: el.dataset.do, left, right, top, bottom, clickable: el.contains(hit) }
+        }),
+    )
+  for (const id of ['histBatch', 'outStar', 'outEdit', 'outJobs', 'histSend'])
+    assert.ok(
+      targets.some((b) => b.id === id && b.clickable),
+      id + ' must be clickable',
+    )
+  for (const a of targets)
+    for (const b of targets)
+      if (a !== b)
+        assert.ok(
+          a.right <= b.left + 0.5 ||
+            b.right <= a.left + 0.5 ||
+            a.bottom <= b.top + 0.5 ||
+            b.bottom <= a.top + 0.5,
+          a.id + ' overlaps ' + b.id,
+        )
+  assert.ok(await page.locator('#histBody').evaluate((el) => el.offsetWidth > 220))
+}
 async function test() {
+  const profile = path.join(out, 'desktop-' + randomUUID())
   const app = await _electron.launch({
     executablePath: packaged ? path.resolve(packaged) : require('electron'),
     args: [
       ...(packaged ? [] : ['.']),
       '--mute-audio',
       '--use-fake-device-for-media-stream',
-      '--user-data-dir=' + path.join(out, 'test-profile'),
+      '--user-data-dir=' + profile,
     ],
     timeout: 15000,
   })
@@ -36,6 +67,13 @@ async function test() {
     const shot = async (name) => page.screenshot({ scale: 'css', path: path.join(out, name + '.png') })
     await page.waitForSelector('#token')
     await shot('login')
+    await click('desktop')
+    assert.equal(await page.isEnabled('#updates'), !!packaged)
+    assert.equal(await page.isChecked('#updates'), false)
+    assert.equal(await page.isChecked('#shortcuts'), false)
+    assert.equal(await page.isChecked('#startup'), false)
+    assert.equal(await page.isChecked('#notifications'), false)
+    await click('close')
     await click('help')
     await click('close')
     await click('demo')
@@ -55,6 +93,7 @@ async function test() {
     await click('deleteMessage')
     await page.waitForSelector('#toast', { state: 'hidden', timeout: 5000 })
     await shot('history')
+    await checkHistoryToolbar(page)
     const rows = page.locator('#postList .post')
     assert.equal(await rows.count(), 50)
     const newest = await rows.first().getAttribute('id')
@@ -244,6 +283,7 @@ async function test() {
     await click('theme')
     await click('size')
     await shot('history-light')
+    await checkHistoryToolbar(page)
     assert.ok(
       await page.evaluate(
         () =>
@@ -264,6 +304,7 @@ async function test() {
       console.log((await p.locator('body').innerText()).slice(-250))
     }
     await app.close()
+    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 })
   }
 }
 test().catch((e) => {

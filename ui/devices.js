@@ -1,4 +1,34 @@
 let input, output, preview
+export async function deviceList(request = false) {
+  let stream
+  try {
+    if (request) stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false })
+    const all = await navigator.mediaDevices.enumerateDevices()
+    const list = (kind) => [
+      ['', 'Windows の既定'],
+      ...all
+        .filter((d) => d.kind === kind && d.deviceId && d.deviceId !== 'default')
+        .map((d, index) => [d.deviceId, d.label || '機器 ' + (index + 1)]),
+    ]
+    return { inputs: list('audioinput'), outputs: list('audiooutput') }
+  } catch {
+    throw Error('音声機器を取得できません。Windows でマイクのアクセス許可を確認してください。')
+  } finally {
+    stream?.getTracks().forEach((t) => t.stop())
+  }
+}
+async function setSink(context) {
+  const id = localStorage.orbitOutput
+  if (!id) return
+  try {
+    await context.setSinkId(id)
+  } catch (e) {
+    throw Error(
+      '選択したスピーカーを利用できません。機器一覧を更新し、選び直してください。' +
+        (e?.name ? '（' + e.name + '）' : ''),
+    )
+  }
+}
 export function closeMic() {
   if (!input) return
   const old = input
@@ -7,16 +37,28 @@ export function closeMic() {
   old.node?.disconnect()
   old.context?.close()
 }
-export async function openMic(guild, session, handleEnd) {
+export async function openMic(guild, session, handleEnd, allowed = () => true) {
   closeMic()
   let stream
   try {
     stream = await navigator.mediaDevices.getUserMedia({
-      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      audio: {
+        channelCount: 1,
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+        ...(localStorage.orbitInput ? { deviceId: { exact: localStorage.orbitInput } } : {}),
+      },
       video: false,
     })
   } catch {
-    throw Error('マイクを開始できません。Windows の既定の入力機器とマイクのアクセス許可を確認してください。')
+    throw Error(
+      'マイクを開始できません。選択した入力機器と Windows のマイクのアクセス許可を確認してください。',
+    )
+  }
+  if (!allowed()) {
+    stream.getTracks().forEach((t) => t.stop())
+    return
   }
   try {
     input = { stream }
@@ -30,7 +72,7 @@ export async function openMic(guild, session, handleEnd) {
     }))
     let last = 0
     node.port.onmessage = ({ data }) => {
-      if (input?.node !== node) return
+      if (input?.node !== node || !allowed()) return
       window.orbit.microphone(guild, session, data.bytes)
       if (performance.now() - last > 55) {
         const gauge = document.querySelector('#micLevel')
@@ -49,12 +91,14 @@ export async function openMic(guild, session, handleEnd) {
     input.source = ctx.createMediaStreamSource(stream)
     input.source.connect(node).connect(ctx.destination)
   } catch {
-    closeMic()
+    if (input?.stream === stream) closeMic()
+    if (!allowed()) return
     throw Error('マイクの音声処理を開始できません。再接続してください。')
   }
 }
 export function closeOutput() {
   if (!output) return
+  clearTimeout(output.timeout)
   output.context.close()
   output = null
 }
@@ -68,7 +112,13 @@ export async function openOutput(volume) {
   gain.connect(context.destination)
   output = { context, gain, times: new Map() }
   setVolume(volume)
-  await context.resume()
+  try {
+    await setSink(context)
+    await context.resume()
+  } catch (e) {
+    if (output?.context === context) closeOutput()
+    throw e
+  }
 }
 export function receive({ pcm, id }) {
   if (!output || !pcm?.byteLength) return
@@ -107,12 +157,21 @@ export function stopPreview() {
 export async function playPreview(bytes) {
   stopPreview()
   const ctx = (preview = new AudioContext())
-  const data = await ctx.decodeAudioData(new Uint8Array(bytes).buffer)
+  let data
+  try {
+    await setSink(ctx)
+    data = await ctx.decodeAudioData(new Uint8Array(bytes).buffer)
+  } catch (e) {
+    if (preview !== ctx) return
+    stopPreview()
+    throw e
+  }
   if (preview !== ctx) return
   const source = ctx.createBufferSource()
   source.buffer = data
   source.connect(ctx.destination)
   await ctx.resume()
+  if (ctx !== preview) return
   source.onended = () => {
     if (ctx === preview) stopPreview()
   }

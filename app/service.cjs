@@ -9,6 +9,12 @@ const {
 } = require('discord.js')
 const V = require('@discordjs/voice')
 const { VoiceRoom } = require('./room.cjs')
+const { Store } = require('./store.cjs')
+const { Publisher } = require('./publisher.cjs')
+const { Workflows } = require('./workflows.cjs')
+const { Statistics } = require('./statistics.cjs')
+const { Management, labels: journalLabels } = require('./management.cjs')
+const { validateVoiceSettings, voiceMembers } = require('./voice-options.cjs')
 const { readHistory, checkPermissions, post, messageParts, historyAccess, emojis } = require('./history.cjs')
 const speech = require('./speech.cjs')
 const reason = 'Orbit Desktop'
@@ -122,6 +128,7 @@ function member(m) {
     bannable: m.bannable,
     moderatable: m.moderatable,
     until: m.communicationDisabledUntilTimestamp,
+    pending: !!m.pending,
     bot: m.user.bot,
   }
 }
@@ -132,6 +139,12 @@ function channel(c) {
     name: c.name,
     parent: c.parentId,
     position: c.position,
+    rawPosition: c.rawPosition,
+    defaultAutoArchiveDuration: c.defaultAutoArchiveDuration,
+    defaultThreadRateLimitPerUser: c.defaultThreadRateLimitPerUser,
+    defaultForumLayout: c.defaultForumLayout,
+    defaultSortOrder: c.defaultSortOrder,
+    viewable: c.viewable,
     topic: c.topic,
     nsfw: c.nsfw,
     text: c.isTextBased(),
@@ -142,7 +155,12 @@ function channel(c) {
     bitrate: c.bitrate,
     rtcRegion: c.rtcRegion,
     videoQualityMode: c.videoQualityMode,
-    occupants: c.isVoiceBased() ? c.members.map((m) => ({ id: m.id, name: m.displayName })) : [],
+    occupants: c.isVoiceBased()
+      ? [...voiceMembers(c.guild, c)].map(([id, m]) => ({
+          id,
+          name: m?.displayName || '参加者 ・ ' + id.slice(-6),
+        }))
+      : [],
     overwrites:
       c.permissionOverwrites?.cache.map((o) => ({
         id: o.id,
@@ -157,6 +175,13 @@ function role(r) {
     id: r.id,
     name: r.name,
     color: r.colors ? r.hexColor : '#000000',
+    colors: r.colors
+      ? {
+          primaryColor: r.colors.primaryColor,
+          secondaryColor: r.colors.secondaryColor,
+          tertiaryColor: r.colors.tertiaryColor,
+        }
+      : undefined,
     position: r.position,
     hoist: r.hoist,
     mentionable: r.mentionable,
@@ -166,11 +191,57 @@ function role(r) {
   }
 }
 class ConsoleBot {
-  constructor(emit) {
+  constructor(emit, store = new Store()) {
     this.emit = emit
+    this.store = store
+    this.publisher = new Publisher(this)
+    this.flows = new Workflows(this, readableError)
+    this.statistics = new Statistics(this)
+    this.management = new Management(this, { channel, role, settings, error: readableError })
     this.voices = new Map()
   }
+  data(guild) {
+    return this.store.scope(this.client.user.id, guild)
+  }
+  voiceSettings(guild) {
+    return validateVoiceSettings(this.data(guild).read('voice', {}))
+  }
+  checkAlone(g) {
+    const room = this.voices.get(g.id)
+    if (!room) return
+    const seconds = room.settings.seconds
+    const alone = () => {
+      const ch = g.channels.cache.get(room.channel)
+      if (!ch || !this.client?.isReady() || !g.available) return false
+      const present = voiceMembers(g, ch)
+      const self = this.client.user.id
+      if (!present.has(self)) return false
+      // Multiple bots may share a VC. Keep the connection if any participant's
+      // identity is unknown, even when the GuildMember cache is incomplete.
+      for (const [id, member] of present) {
+        if (id !== self && (member?.user ?? this.client.users?.cache.get(id))?.bot !== true) return false
+      }
+      return true
+    }
+    if (!seconds || !alone()) {
+      clearTimeout(room.alone)
+      room.alone = null
+    } else if (!room.alone) {
+      room.alone = setTimeout(() => {
+        room.alone = null
+        if (this.voices.get(g.id) === room && alone()) {
+          this.leave(g.id)
+          this.emit('notice', g.name + ' で Bot だけになったため、VC から退出しました。')
+        }
+      }, seconds * 1000)
+      room.alone.unref()
+    }
+  }
   close() {
+    this.management.preview = null
+    this.statistics.stop()
+    this.flows.stop()
+    this.publisher.stop()
     this.watching = null
     for (const id of this.voices.keys()) this.leave(id)
     const client = this.client
@@ -182,7 +253,11 @@ class ConsoleBot {
     const intents = [I.Guilds, I.GuildVoiceStates, I.GuildMessages]
     if (members) intents.push(I.GuildMembers)
     if (content) intents.push(I.MessageContent)
-    const c = (this.client = new Client({ intents, allowedMentions: { parse: [] } }))
+    const c = (this.client = new Client({
+      intents,
+      partials: Workflows.partials,
+      allowedMentions: { parse: [] },
+    }))
     this.intents = { members, content }
     let timer
     c.on(Events.Error, () => {})
@@ -205,13 +280,31 @@ class ConsoleBot {
       const refresh = () => {
         if (this.client === c) this.emit('guilds', this.list())
       }
-      c.on(Events.GuildCreate, refresh).on(Events.GuildDelete, (g) => {
-        this.leave(g.id)
+      const availability = (g) => {
+        if (this.client !== c) return
+        this.checkAlone(g)
         refresh()
-      })
+      }
+      c.on(Events.GuildCreate, refresh)
+        .on(Events.GuildAvailable, availability)
+        .on(Events.GuildUnavailable, availability)
+        .on(Events.GuildUpdate, (before, after) => {
+          if (before.name !== after.name || before.icon !== after.icon) refresh()
+        })
+        .on(Events.GuildDelete, (g) => {
+          if (this.client !== c) return
+          this.leave(g.id)
+          refresh()
+        })
       for (const event of [Events.ShardReady, Events.ShardResume])
         c.on(event, () => {
-          if (this.client === c) this.emit('online', true)
+          if (this.client === c) {
+            this.emit('online', true)
+            for (const id of this.voices.keys()) {
+              const guild = c.guilds.cache.get(id)
+              if (guild) this.checkAlone(guild)
+            }
+          }
         })
       const publishChat = (m, edited = false) => {
         if (this.client !== c) return
@@ -244,8 +337,16 @@ class ConsoleBot {
           this.leave(b.guild.id)
         const room = this.voices.get(b.guild.id)
         if (room && b.id === c.user.id && b.channelId && room.channel !== b.channelId) room.reset(b.channelId)
+        if (room && a.channelId !== b.channelId) {
+          if (b.id !== c.user.id && [a.channelId, b.channelId].includes(room.channel))
+            room.announce(b.member || a.member, b.channelId === room.channel)
+          this.checkAlone(b.guild)
+        }
         this.emit('voice', b.guild.id)
       })
+      this.publisher.start()
+      this.flows.start(c)
+      this.statistics.start(c)
       return {
         id: c.user.id,
         name: c.user.username,
@@ -265,9 +366,9 @@ class ConsoleBot {
     }
   }
   list() {
-    return this.client.guilds.cache
+    return [...this.client.guilds.cache.values()]
       .filter((g) => g.available)
-      .map((g) => ({ id: g.id, name: g.name, icon: g.iconURL({ size: 128 }) }))
+      .map((g) => ({ id: g.id, name: g.name, icon: g.iconURL?.({ size: 128 }) }))
   }
   leave(id) {
     const current = this.voices.get(id)
@@ -284,11 +385,13 @@ class ConsoleBot {
       'このボイスチャンネルには接続できません。接続権限と人数制限を確認してください。',
     )
     const id = g.id
+    const settings = this.voiceSettings(id)
     const old = this.voices.get(id)
     if (old) old.reset(ch.id)
     const connection = V.joinVoiceChannel({
       guildId: id,
       channelId: ch.id,
+      group: this.client.user.id,
       adapterCreator: g.voiceAdapterCreator,
       selfDeaf: true,
       selfMute: false,
@@ -306,7 +409,11 @@ class ConsoleBot {
           !me.voice.serverMute
         )
       })
+      room.configure(settings)
       this.voices.set(id, room)
+      connection.on(V.VoiceConnectionStatus.Ready, () => {
+        if (this.voices.get(id) === room) this.checkAlone(g)
+      })
       connection.on('error', () => this.emit('error', 'ボイス接続でエラーが発生しました。'))
       connection.on(V.VoiceConnectionStatus.Disconnected, async () => {
         if (!room.closed) room.reset(room.channel)
@@ -325,6 +432,7 @@ class ConsoleBot {
     }
     try {
       await V.entersState(connection, V.VoiceConnectionStatus.Ready, 20000)
+      this.checkAlone(g)
     } catch {
       this.leave(id)
       throw Error('ボイスに接続できません。権限・通信環境を確認して再試行してください。')
@@ -338,6 +446,7 @@ class ConsoleBot {
       name: g.name,
       icon: g.iconURL({ size: 128 }),
       count: g.memberCount,
+      ownerId: g.ownerId,
       admin: me.permissions.has(P.Administrator),
       highest: me.roles.highest.name,
       botPosition: me.roles.highest.position,
@@ -352,6 +461,20 @@ class ConsoleBot {
     }
   }
   async run(op, p) {
+    if (Object.hasOwn(journalLabels, op) && this.client?.isReady()) {
+      const g = this.client.guilds.cache.get(p.guild)
+      if (g?.available) return this.management.change(g, op, p)
+    }
+    return this.perform(op, p)
+  }
+  async perform(op, p) {
+    // Local drafts can still be edited (or cleared after an acknowledged
+    // send) while the gateway or the selected guild is temporarily offline.
+    if (op === 'draft') {
+      const guild = this.client?.guilds.cache.get(p.guild)
+      check(guild && this.client?.user?.id, '下書きの保存先を確認してください。')
+      return this.publisher.draft(guild, p)
+    }
     check(this.client?.isReady(), 'Bot が未接続です。再接続してください。')
     if (op === 'list') return this.list()
     if (op === 'presence') {
@@ -379,10 +502,59 @@ class ConsoleBot {
     switch (op) {
       case 'snapshot':
         return this.snapshot(g, p.selected)
+      case 'statistics':
+        return this.statistics.report(g)
+      case 'management':
+      case 'undo':
+      case 'backup':
+      case 'dropBackup':
+      case 'reviewBackup':
+      case 'restoreBackup':
+      case 'startRaid':
+      case 'stopRaid':
+      case 'forgetRaid':
+        return this.management.run(g, op, p)
+      case 'workflows':
+      case 'saveWorkflows':
+      case 'createPanel':
+      case 'disablePanel':
+      case 'closeTicket':
+      case 'releaseTemporary':
+      case 'warnings':
+      case 'warn':
+        return this.flows.run(g, op, p)
+      case 'postLibrary':
+      case 'favorite':
+      case 'saveTemplate':
+      case 'dropTemplate':
+      case 'sendPost':
+      case 'bulkDelete':
+      case 'schedules':
+      case 'schedule':
+      case 'dropSchedule':
+      case 'pauseSchedule':
+        return this.publisher.run(g, op, p)
       case 'join':
         return this.join(g, channelOf())
       case 'leave':
         return this.leave(g.id)
+      case 'voiceSettings':
+        return this.voiceSettings(g.id)
+      case 'configureVoice': {
+        const settings = validateVoiceSettings(p.settings)
+        this.data(g.id).write('voice', settings)
+        const room = this.voices.get(g.id)
+        if (room) {
+          const resetDelay = room.settings.seconds !== settings.seconds
+          room.configure(settings)
+          if (resetDelay) {
+            clearTimeout(room.alone)
+            room.alone = null
+          }
+          this.checkAlone(g)
+        }
+        return settings
+      }
       case 'mic':
       case 'monitor':
       case 'auto':
@@ -393,6 +565,9 @@ class ConsoleBot {
       case 'trackVolume':
       case 'stopTrack':
       case 'stopMusic':
+      case 'playlist':
+      case 'nextMusic':
+      case 'fadeMusic':
       case 'play': {
         const v = this.voices.get(g.id)
         check(
@@ -430,6 +605,15 @@ class ConsoleBot {
             break
           case 'play':
             v.playMusic(p.tracks)
+            break
+          case 'playlist':
+            v.startPlaylist(p)
+            break
+          case 'nextMusic':
+            v.advancePlaylist()
+            break
+          case 'fadeMusic':
+            v.fadePlaylist()
             break
           case 'trackVolume':
             v.trackVolume(p.id, p.value)
@@ -584,7 +768,15 @@ class ConsoleBot {
       case 'role': {
         const data = pick(p.data, ['name', 'hoist', 'mentionable', 'position'])
         data.reason = reason
-        if (p.data.color) data.colors = { primaryColor: p.data.color }
+        if (p.data.colors) {
+          const colors = pick(p.data.colors, ['primaryColor', 'secondaryColor', 'tertiaryColor'])
+          const valid = (n) => Number.isInteger(n) && n >= 0 && n <= 0xffffff
+          check(
+            valid(colors.primaryColor) && Object.values(colors).every((n) => n == null || valid(n)),
+            'ロールの色を確認してください。',
+          )
+          data.colors = colors
+        } else if (p.data.color) data.colors = { primaryColor: p.data.color }
         if (p.data.permissions !== undefined) data.permissions = BigInt(p.data.permissions)
         if (p.role) await roleOf().edit(data)
         else await g.roles.create(data)

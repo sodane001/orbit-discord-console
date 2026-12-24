@@ -1,7 +1,16 @@
-export function makeDemo(perm) {
+import { validateVoiceSettings, shuffle } from '../app/voice-options.cjs'
+import { normalizePost, saveTemplate, scheduleItem, nextDate } from '../app/posts.cjs'
+import { autoSettings, warningEntry } from '../app/automation-rules.cjs'
+import { demoManagement } from './demo-management'
+export function makeDemo(perm, botId = 'bot', botName = 'Orbit Bot') {
+  let voiceOptions = validateVoiceSettings({})
+  const library = { templates: [], favorites: [], drafts: {} }
+  let schedules = []
+  const flows = { options: autoSettings({}), panels: [], tickets: [], temporary: [] }
+  const warnings = new Map()
   const who = {
-    id: 'bot',
-    name: 'Orbit Bot',
+    id: botId,
+    name: botName,
     guilds: [{ id: 'demo', name: '星空ラウンジ' }],
     perm,
     locales: ['ja', 'en-US', 'ko'],
@@ -11,7 +20,7 @@ export function makeDemo(perm) {
   const g = {
     ...who.guilds[0],
     admin: true,
-    highest: 'Orbit Bot',
+    highest: botName,
     botPosition: 4,
     count: 128,
     vc: null,
@@ -57,11 +66,12 @@ export function makeDemo(perm) {
     overwrites: [],
   }
   g.channels.push(forum, { ...archived, id: 'thread1', name: '次回の交流会', archived: false })
-  g.roles = ['Orbit Bot', 'モデレーター', 'メンバー', 'ゲスト', '@everyone'].map((name, i) => ({
+  g.roles = [botName, 'モデレーター', 'メンバー', 'ゲスト', '@everyone'].map((name, i) => ({
     name,
     id: i === 4 ? g.id : 'r' + i,
     position: 4 - i,
     editable: i > 0,
+    managed: i === 0,
     color: ['#9880ff', '#45dabb', '#62b5ff', '#ff9980', '#000000'][i],
     permissions: ['8', '8198', '3072', '1024', '1024'][i],
   }))
@@ -134,6 +144,152 @@ export function makeDemo(perm) {
     const msg = messages.find((m) => m.id === p.message)
     const m = members.find((m) => m.id === p.member)
     switch (op) {
+      case 'statistics':
+        return {
+          memberEvents: true,
+          days: Array.from({ length: 30 }, (_, i) => {
+            const d = new Date()
+            d.setDate(d.getDate() - 29 + i)
+            const date = [
+              d.getFullYear(),
+              String(d.getMonth() + 1).padStart(2, '0'),
+              String(d.getDate()).padStart(2, '0'),
+            ].join('-')
+            const n = botId === 'bot' ? i : i + 4
+            return {
+              date,
+              members: g.count - Math.floor((29 - i) * 0.76),
+              messages: 48 + ((n * 11) % 23) * 4 + (n % 7 === 3 ? 72 : 0),
+              peak: 3 + ((n * 3) % 13),
+              visits: 12 + ((n * 4) % 21),
+              joins: (n * 7) % 5,
+              leaves: (n * 2) % 3,
+            }
+          }),
+        }
+      case 'workflows':
+        return flows
+      case 'saveWorkflows':
+        return (flows.options = autoSettings(p.settings))
+      case 'createPanel': {
+        execute('send', { channel: p.channel, content: p.content })
+        flows.panels.unshift({ ...p, id: uid(), message: messages[0].id })
+        const names = p.roles?.map((id) => g.roles.find((r) => r.id === id)?.name)
+        messages[0].embeds =
+          p.kind === 'role'
+            ? p.menu
+              ? ['選択メニュー　' + names.join('、')]
+              : names.map((name) => '［' + name + '］')
+            : ['［問い合わせを開く］']
+        break
+      }
+      case 'tryPanel': {
+        const panel = flows.panels.find((t) => t.id === p.id)
+        const person = members.find((m) => m.id === 'u2')
+        if (!person) throw Error('Rei がサーバーにいません。')
+        if (panel.kind === 'ticket') {
+          if (flows.tickets.some((t) => t.user === person.id)) throw Error('対応中のチケットがあります。')
+          const channel = uid()
+          g.channels.push({
+            name: 'ticket-rei',
+            id: channel,
+            type: 0,
+            text: true,
+            occupants: [],
+            overwrites: [
+              { id: g.id, type: 0, deny: '1024', allow: '0' },
+              { id: person.id, type: 1, allow: '3072', deny: '0' },
+              { id: panel.staff, type: 0, allow: '3072', deny: '0' },
+            ],
+          })
+          execute('send', { channel, content: 'こちらに問い合わせ内容を記入してください。' })
+          flows.tickets.unshift({ id: uid(), channel, user: person.id, staff: panel.staff, time: Date.now() })
+        } else {
+          const r = panel.menu ? p.role : panel.roles[0]
+          if (!panel.roles.includes(r) || !g.roles.some((item) => item.id === r))
+            throw Error('選択したロールが見つかりません。')
+          if (person.roles.includes(r)) person.roles = person.roles.filter((x) => x !== r)
+          else person.roles.push(r)
+        }
+        break
+      }
+      case 'disablePanel': {
+        const message = messages.find((m) => m.id === flows.panels.find((t) => t.id === p.id)?.message)
+        if (message) message.embeds = []
+        flows.panels = flows.panels.filter((t) => t.id !== p.id)
+        return true
+      }
+      case 'closeTicket': {
+        const ticket = flows.tickets.find((t) => t.id === p.id)
+        const c = g.channels.find((c) => c.id === ticket.channel)
+        if (c) {
+          c.name = 'closed-rei'
+          const access = c.overwrites.find((o) => o.id === ticket.user)
+          if (access) Object.assign(access, { allow: '1024', deny: '2048' })
+        }
+        flows.tickets = flows.tickets.filter((t) => t.id !== p.id)
+        break
+      }
+      case 'warnings':
+        return {
+          history: warnings.get(p.member) || [],
+          threshold: flows.options.threshold,
+          minutes: flows.options.minutes,
+        }
+      case 'warn': {
+        const old = warnings.get(p.member) || []
+        const entry = warningEntry(old, p)
+        if (flows.options.threshold && entry.total >= flows.options.threshold && !p.reset) {
+          m.until = Date.now() + flows.options.minutes * 60000
+          entry.timeout = 'ok'
+        }
+        warnings.set(p.member, [entry, ...old].slice(0, 100))
+        return warnings.get(p.member)
+      }
+      case 'postLibrary':
+        return library
+      case 'draft':
+        library.drafts[p.channel] = p.text
+        return
+      case 'favorite':
+        library.favorites = library.favorites.filter((x) => x !== p.channel)
+        if (p.enabled) library.favorites.unshift(p.channel)
+        return library.favorites
+      case 'saveTemplate':
+        return (library.templates = saveTemplate(library.templates, p, p.id || uid()))
+      case 'dropTemplate':
+        return (library.templates = library.templates.filter((t) => t.id !== p.id))
+      case 'schedule': {
+        const job = scheduleItem(p, p.id || uid())
+        schedules = [job, ...schedules.filter((j) => j.id !== p.id)]
+        return schedules
+      }
+      case 'schedules':
+        return schedules
+      case 'dropSchedule':
+        return (schedules = schedules.filter((j) => j.id !== p.id))
+      case 'pauseSchedule': {
+        const job = schedules.find((j) => j.id === p.id)
+        job.state = job.state === 'waiting' ? 'paused' : 'waiting'
+        return schedules
+      }
+      case 'sendPost': {
+        const post = normalizePost(p.post)
+        execute('send', { channel: p.channel, content: post.content })
+        messages[0].embeds = [
+          post.title,
+          post.description,
+          post.image,
+          post.footer,
+          post.label && '［' + post.label + '］',
+        ].filter(Boolean)
+        return
+      }
+      case 'bulkDelete': {
+        const done = messages.filter((m) => m.channel === p.channel && p.ids.includes(m.id)).map((m) => m.id)
+        messages = messages.filter((m) => !done.includes(m.id))
+        return { done, failed: [] }
+      }
       case 'list':
         return who.guilds
       case 'presence':
@@ -292,6 +448,11 @@ export function makeDemo(perm) {
       case 'mic':
         g.room.mic = p.enabled
         return g.room
+      case 'voiceSettings':
+        return voiceOptions
+      case 'configureVoice':
+        voiceOptions = validateVoiceSettings(p.settings, true)
+        return voiceOptions
       case 'monitor':
         g.room.listen = p.enabled
         return g.room
@@ -301,6 +462,35 @@ export function makeDemo(perm) {
       case 'volume':
         g.room.volume = p.value
         return g.room
+      case 'playlist': {
+        const tracks = p.shuffle ? shuffle(p.tracks) : p.tracks
+        const id = uid()
+        g.room.playlist = {
+          id,
+          names: tracks.map((t) => t.name),
+          durations: tracks.map((t) => t.pcm.length / 192000),
+          index: 0,
+          loop: p.loop,
+          shuffle: p.shuffle,
+          fade: p.fade,
+        }
+        g.room.tracks.push({ id, name: tracks[0].name, duration: g.room.playlist.durations[0], volume: 1 })
+        g.room.playing = true
+        return g.room
+      }
+      case 'nextMusic':
+      case 'fadeMusic': {
+        const list = g.room.playlist
+        if (!list) return g.room
+        if (op === 'fadeMusic' || (++list.index === list.names.length && !list.loop))
+          return execute('stopTrack', { id: list.id })
+        list.index %= list.names.length
+        Object.assign(
+          g.room.tracks.find((t) => t.id === list.id),
+          { name: list.names[list.index], duration: list.durations[list.index] },
+        )
+        return g.room
+      }
       case 'play':
         for (const t of p.tracks)
           g.room.tracks.push({ id: uid(), name: t.name, duration: t.pcm.length / 192000, volume: 1 })
@@ -311,6 +501,7 @@ export function makeDemo(perm) {
         return g.room
       case 'stopTrack':
       case 'stopMusic':
+        if (op === 'stopMusic' || g.room.playlist?.id === p.id) g.room.playlist = null
         g.room.tracks = g.room.tracks.filter((t) => op === 'stopTrack' && t.id !== p.id)
         g.room.playing = !!(g.room.current || g.room.tracks.length)
         return g.room
@@ -325,7 +516,7 @@ export function makeDemo(perm) {
         g.room.playing = !!(g.room.current || g.room.tracks.length)
         return g.room
       case 'stop':
-        Object.assign(g.room, { playing: false, current: '', queue: 0, tracks: [] })
+        Object.assign(g.room, { playing: false, current: '', queue: 0, tracks: [], playlist: null })
         return g.room
       case 'channel':
         if (ch) Object.assign(ch, p.data)
@@ -415,5 +606,20 @@ export function makeDemo(perm) {
       target: ch?.name || m?.name || p.data?.name || g.name,
     })
   }
-  return { who, run: (op, p) => structuredClone(execute(op, p)) }
+  const manage = demoManagement(g, uid, execute, flows, settings)
+  return {
+    who,
+    run: (op, p) => {
+      const now = Date.now()
+      for (const job of schedules) {
+        if (job.at > now || job.state !== 'waiting') continue
+        execute('sendPost', job)
+        const next = nextDate(job, now)
+        job.last = { state: 'sent', time: now }
+        if (next) job.at = next
+        else job.state = 'sent'
+      }
+      return manage(op, p)
+    },
+  }
 }

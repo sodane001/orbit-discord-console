@@ -76,6 +76,7 @@ function size(n) {
   return n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : n > 1024 ? Math.ceil(n / 1024) + ' KB' : n + ' B'
 }
 export function createHistory({
+  outbox,
   esc,
   icon,
   ib,
@@ -164,7 +165,8 @@ export function createHistory({
       <div id="replyBox" hidden></div>
       <small id="archivedNotice" ${c.archived ? '' : 'hidden'}>アーカイブ済みスレッドのため閲覧専用です。</small>
       <div class="hbar histSend" ${c.archived ? 'hidden' : ''}><label class="file" title="ファイルを添付">${icon(Paperclip)}<input type="file" id="histFile" hidden></label>
-      <textarea id="histBody" rows="1" maxlength="2000" aria-label="投稿内容" placeholder="${esc(c.name)} にメッセージを送信…"></textarea>
+      <textarea id="histBody" rows="1" maxlength="2000" aria-label="投稿内容" placeholder="${esc(c.name)} にメッセージを送信…">${esc(outbox.draft(channel))}</textarea>
+      <div class="hbar" id="postTools">${outbox.tools(channel, true)}</div>
       ${btn('histSend', '送信', Send, 'primary')}</div>
       <div id="histFileName" hidden></div>
     </div></section>`
@@ -232,7 +234,8 @@ export function createHistory({
     $('#histSummary').innerHTML =
       `<div class="histLabel">${icon(History, 16)} <b>${esc(label)}</b><small title="${esc(detail)}">${esc(detail + count)}</small></div>
    <div class="hbar">${returnTo ? btn('histReturn', returnTo.query.mode === 'pins' ? 'ピン一覧へ' : '検索結果へ', CornerUpLeft, 'link') : ''}${newCount ? btn('histLatest', '新着 ' + newCount + ' 件', null, 'soft') : ''}
-   ${q.mode || q.dir ? btn('histLatest', '最新に戻る', X, 'link') : ''}</div>`
+   ${q.mode || q.dir ? btn('histLatest', '最新に戻る', X, 'link') : ''}
+   ${page.items.length && !target().archived ? btn('histBatch', '一括削除', Trash2, 'link red') : ''}</div>`
   }
   function draw() {
     if (!active()) return
@@ -329,7 +332,8 @@ export function createHistory({
     $('.histSend').hidden = !!target().archived
     clearSearch()
     setReply(null)
-    $('#histBody').value = ''
+    $('#histBody').value = outbox.draft(channel)
+    $('#postTools').innerHTML = outbox.tools(channel, true)
     $('#histBody').placeholder = target().name + ' にメッセージを送信…'
     $('#histFile').value = ''
     showFile()
@@ -394,6 +398,67 @@ export function createHistory({
     const m = get(id)
     const demo = env().demo
     switch (a) {
+      case 'histBatch': {
+        if (!page?.items.length) throw Error('削除できる投稿がありません。')
+        return dialog(
+          '一括削除 ・ ' + target().name,
+          '<p>表示中の ' +
+            page.items.length +
+            ' 件から選んでください。キーワードや投稿者・期間で絞り込むには、先に履歴を検索します。</p>' +
+            '<div class="between">' +
+            btn('histBatchCheck', 'ピン留め以外を選択', Check) +
+            btn('histBatchNone', '選択を解除', X, 'link') +
+            '</div>' +
+            '<div class="batchPosts">' +
+            page.items
+              .map(
+                (m) =>
+                  `<label class="batchPost flex"><input type="checkbox" value="${esc(m.id)}" ${m.pinned ? 'data-pinned' : ''}>
+             <span class="grow"><small>${esc(m.name)} ・ ${esc(day(m.time))} ${clock(m.time)}${m.pinned ? ' ・ ピン留め' : ''}</small>
+             ${esc(postText(m).slice(0, 120) || m.files[0]?.name || '（本文なし）')}</span></label>`,
+              )
+              .join('') +
+            '</div>',
+          '<small class="grow">削除は元に戻せません。古い投稿は 1 件ずつ処理します。</small>' +
+            btn('histBatchDelete', '選択した投稿を削除', Trash2, 'red'),
+          true,
+        )
+      }
+      case 'histBatchCheck':
+      case 'histBatchNone':
+        for (const el of document.querySelectorAll('.batchPost input'))
+          el.checked = a === 'histBatchCheck' && !el.hasAttribute('data-pinned')
+        return
+      case 'histBatchDelete': {
+        const ids = [...document.querySelectorAll('.batchPost input:checked')].map((el) => el.value)
+        if (!ids.length) throw Error('削除する投稿を選択してください。')
+        const pins = ids.filter((id) => get(id)?.pinned).length
+        if (
+          !ask(
+            '「' +
+              target().name +
+              '」の ' +
+              ids.length +
+              ' 件を削除しますか？' +
+              (pins ? ' ピン留め ' + pins + ' 件を含みます。' : '') +
+              ' 元に戻せません。',
+          )
+        )
+          return
+        const result = await call('bulkDelete', { channel, ids })
+        if (reply && result.done.includes(reply.id)) setReply(null)
+        close()
+        await load(query, back)
+        notify(
+          '削除処理を完了しました。成功 ' +
+            result.done.length +
+            ' 件 ・ 失敗 ' +
+            result.failed.length +
+            ' 件',
+          !!result.failed.length,
+        )
+        return
+      }
       case 'histScope': {
         const old = scope
         scope = id
@@ -543,7 +608,8 @@ export function createHistory({
       case 'histCancel':
         return setReply(null)
       case 'histSend': {
-        const content = value('histBody').trim(),
+        const submitted = value('histBody'),
+          content = submitted.trim(),
           f = $('#histFile').files[0]
         if (!content && !f) throw Error('本文かファイルを指定してください。')
         if (f?.size === 0) throw Error('0 バイトのファイルは添付できません。')
@@ -551,9 +617,10 @@ export function createHistory({
         const p = { content, channel, reply: reply?.id }
         if (f) p.file = { bytes: new Uint8Array(await f.arrayBuffer()), name: f.name }
         await call('send', p)
+        outbox.clearSent(p.channel, submitted)
+        if (channel !== p.channel || !active()) return
         setReply(null)
-        $('#histBody').value = ''
-        $('#histFile').value = ''
+        if (f && $('#histFile')?.files[0] === f) $('#histFile').value = ''
         showFile()
         notify(target().name + ' に送信しました。')
         return load()
@@ -633,7 +700,7 @@ export function createHistory({
         return copy(id)
       case 'histSpeak': {
         const g = env().g
-        const text = postText(m).slice(0, 300)
+        const text = postText(m).slice(0, 300).toWellFormed()
         if (
           !ask(
             '「' +
@@ -702,12 +769,13 @@ export function createHistory({
   }
   function canSwitch() {
     return (
-      (!value('histBody') && !$('#histFile')?.files.length) ||
-      confirm('下書きと添付を破棄してチャンネルを変更しますか？')
+      (!reply && !$('#histFile')?.files.length) ||
+      confirm('返信先と添付を解除してチャンネルを変更しますか？ 本文の下書きは保存されます。')
     )
   }
   return {
     template,
+    channel: () => channel,
     load,
     execute,
     reset,

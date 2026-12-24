@@ -1,4 +1,11 @@
 import { makeDemo } from './demo'
+import { createStudio } from './studio'
+import { createOutbox } from './outbox'
+import { createWorkflows } from './workflows'
+import { createManagement } from './management'
+import { createStatistics } from './statistics'
+import { DatabaseBackup } from 'lucide'
+import { WandSparkles } from 'lucide'
 import { createHistory } from './history'
 import { postText, emptyPost, canReadHistory } from './message'
 import { History, MessagesSquare as ThreadsIcon } from 'lucide'
@@ -70,6 +77,7 @@ document.documentElement.classList.toggle('big', localStorage.size === 'big')
 function appearance() {
   return (
     '<div class="flex appearance">' +
+    ib('desktop', 'アプリ設定', MonitorCog) +
     ib('size', '文字サイズを切り替え', Type) +
     ib('theme', 'ライト・ダークを切り替え', localStorage.theme === 'light' ? Moon : Sun) +
     '</div>'
@@ -150,9 +158,24 @@ function notify(msg, error = false) {
 }
 async function call(op, p = {}) {
   if (demo) return demo.run(op, p)
-  const res = await window.orbit.call(op, { guild: server, ...p })
+  const res = await window.orbit.call(op, { guild: server, account: user?.id, ...p })
   if (res.error) throw Error(res.error)
   return res.data
+}
+let pendingGuilds
+function syncGuilds() {
+  if (busy || !pendingGuilds) return
+  const account = pendingGuilds
+  pendingGuilds = null
+  if (user !== account || demo) return
+  const selected = user.guilds.find((item) => item.id === server)
+  if (!g || !selected) {
+    if (modal.open) close()
+    return run(() => switchTo(user.guilds[0]?.id))
+  }
+  g.name = selected.name
+  g.icon = selected.icon
+  if ($('#server')) $('#server').innerHTML = opts(pairs(user.guilds), server)
 }
 async function run(fn) {
   if (busy) return
@@ -165,6 +188,7 @@ async function run(fn) {
   } finally {
     busy = false
     document.body.classList.remove('busy')
+    syncGuilds()
   }
 }
 function close() {
@@ -184,6 +208,7 @@ function ask(text) {
   return window.confirm((demo ? '【デモ】' : '') + g.name + '\n\n' + text)
 }
 function login() {
+  const saved = config.profiles.filter((p) => p.saved)
   root.innerHTML = `<main class="welcome"><section class="art">${logo}
     <div class="artcopy"><img src="sky.svg" alt=""><h1>サーバー管理を、ひとつに。</h1>
     <p>メッセージの送信からボイス接続、権限の管理まで。<br>Discord Bot をあなたのデスクトップから操作。</p></div>
@@ -191,7 +216,20 @@ function login() {
     <section class="connect">${appearance()}<div class="connectBox stack">
     <div class="eyebrow"><i></i> GET STARTED</div>
     <div><h1>Bot に接続</h1><p>Discord の Bot トークンで接続します。</p></div>
-    ${config.saved ? `<div class="saved stack">${btn('saved', '保存済みの情報で接続', LockKeyhole, 'primary large')}${btn('forget', '保存した情報を削除', Trash2, 'link red')}</div>` : ''}
+    ${
+      config.saved
+        ? `<div class="saved stack tight">
+    <div class="flex">${select(
+      'profilePick',
+      saved.map((p) => [p.id, p.name + (p.id === 'legacy' ? '' : ' ・ ' + p.id.slice(-6))]),
+      saved[0]?.id,
+      'aria-label="保存済みの Bot"',
+    )}${ib('forget', '選択した接続情報を削除', Trash2, '', 'red')}</div>
+    ${btn('saved', '保存済みの情報で接続', LockKeyhole, 'primary large')}
+    ${saved.length > 1 ? btn('connectSaved', '保存した Bot すべてに接続', Radio, 'link') : ''}</div>`
+        : ''
+    }
+    ${config.unreadable ? '<p class="note">保存した情報を読み取れません。' + btn('forget', '保存した情報を削除', Trash2, 'link red', 'invalid') + '</p>' : ''}
     <div class="stack tight"><div class="between"><label for="token">Bot トークン</label>${btn('portal', 'Developer Portal', ExternalLink, 'link')}</div>
       <div class="token">${icon(KeyRound)}${input('token', '', 'type="password" autocomplete="off" spellcheck="false" placeholder="トークンを入力"')}${ib('reveal', '表示を切り替え', Eye)}</div>
       ${check('save', 'この PC に暗号化して保存')}</div>
@@ -224,6 +262,8 @@ const tabs = {
   roles: [Shield, 'ロールと権限'],
   members: [Users, 'メンバー'],
   safety: [ShieldCheck, '自動管理・招待'],
+  workflows: [WandSparkles, '自動化・チケット'],
+  management: [DatabaseBackup, '保護・復元'],
   settings: [Settings, 'サーバー設定'],
   audit: [ScrollText, '監査ログ'],
 }
@@ -232,7 +272,8 @@ const voices = () => g.channels.filter((c) => c.voice)
 const findCh = (id) => g?.channels.find((c) => c.id === id)
 function layout() {
   const guilds = user.guilds
-  root.innerHTML = `<main class="desk"><aside>${logo}
+  root.innerHTML = `<main class="desk"><aside><div class="between brand">${logo}${ib('accounts', 'Bot の追加・切り替え', ArrowLeftRight)}</div>
+    ${botStrip()}
     <div class="server">${g ? avatar(g) : icon(Radio)}${select('server', guilds.length ? pairs(guilds) : [['', '未参加']], server, 'aria-label="サーバー"')}</div>
     <nav>${Object.entries(tabs)
       .map(
@@ -267,6 +308,8 @@ async function render() {
     channels,
     roles,
     safety,
+    workflows: flows.page,
+    management: management.page,
     settings: settingsPage,
     audit,
     members: people,
@@ -290,6 +333,7 @@ async function go(next = tab) {
 }
 async function switchTo(id) {
   quiet(true)
+  outbox.clear()
   server = id
   query = ''
   dest = undefined
@@ -297,33 +341,220 @@ async function switchTo(id) {
   tab = 'home'
   layout()
   try {
+    if (id) await outbox.load()
     await go('home')
   } catch (e) {
     $('#view').innerHTML = blank('サーバーに接続できません。右上の更新ボタンから再試行してください。')
     throw e
   }
 }
+const demos = new Map(),
+  presences = new Map(),
+  lastServers = new Map()
+let demoDesktop
+function profileList() {
+  return demo
+    ? [...demos.values()].map((d) => ({ ...d.who, connected: true, online: true, active: d === demo }))
+    : user.profiles || []
+}
+function botStrip() {
+  const list = profileList().filter((p) => p.connected)
+  if (list.length < 2) return ''
+  return (
+    '<div class="botStrip">' +
+    select(
+      'botPick',
+      list.map((p) => [p.id, (p.online ? '● ' : '○ ') + p.name + (demo ? '' : ' ・ ' + p.id.slice(-6))]),
+      user.id,
+      'aria-label="操作する Bot"',
+    ) +
+    '</div>'
+  )
+}
+function accountDialog() {
+  const profiles = profileList()
+  dialog(
+    'Bot の追加・切り替え',
+    '<small>切り替え先以外の Bot も接続と自動化を維持します。マイクと受信は停止します。</small><div class="list">' +
+      profiles
+        .map((p) =>
+          row(
+            avatar(p) +
+              info(
+                p.name,
+                (p.connected ? (p.online ? '接続中' : '再接続中') : '未接続') +
+                  (p.saved ? ' ・ 保存済み' : '') +
+                  ' ・ ' +
+                  p.id,
+              ),
+            (p.active
+              ? '<span class="tag green">操作中</span>'
+              : btn('botActivate', p.connected ? '切り替え' : '接続', ArrowRight, 'soft', p.id)) +
+              (p.connected && !demo ? ib('botDisconnect', 'この Bot を切断', LogOut, p.id, 'red') : '') +
+              (p.saved ? ib('botForget', '保存情報を削除', Trash2, p.id, 'red') : ''),
+          ),
+        )
+        .join('') +
+      '</div>' +
+      (demo
+        ? '<p class="note">デモ用の 2 つの Bot を切り替えられます。実際には接続しません。</p>'
+        : title('別の Bot を接続') +
+          field(
+            'Bot トークン',
+            input('addToken', '', 'type="password" autocomplete="off" spellcheck="false"'),
+          ) +
+          check('addSave', 'この PC に暗号化して保存') +
+          check('addMembers', 'Server Members Intent') +
+          check('addContent', 'Message Content Intent')),
+    demo
+      ? btn('close', '閉じる')
+      : btn('logoutAll', 'すべて切断', LogOut, 'link red') + btn('botAdd', '追加して接続', Plus, 'primary'),
+    true,
+  )
+}
+function releaseAccount() {
+  clearTimeout(voiceTimer)
+  if (user) {
+    lastServers.set(user.id, server)
+    presences.set(user.id, presence)
+  }
+  quiet(false)
+  studio.clear()
+  outbox.clear()
+  if (modal.open) close()
+  members = []
+  archive.reset()
+  chatLog = []
+  bans = []
+  settings = null
+  g = server = null
+}
+async function useAccount(next) {
+  releaseAccount()
+  user = next
+  if (!next) {
+    user = demo = null
+    demoDesktop = null
+    demos.clear()
+    presences.clear()
+    lastServers.clear()
+    config = await local('init')
+    toast.hidden = true
+    return login()
+  }
+  if (demos.has(next.id)) demo = demos.get(next.id)
+  online = next.online !== false
+  presence = presences.get(user.id) || { status: 'online', type: 0, name: '' }
+  const saved = lastServers.get(next.id)
+  await switchTo(next.guilds.find((s) => s.id === saved)?.id || next.guilds[0]?.id)
+  if (next.warning) notify(next.warning, true)
+}
 async function connect(mode) {
+  let next
   if (mode === 'demo') {
     demo = makeDemo(config.perm)
-    user = demo.who
-  } else
-    user = await call(
+    const other = makeDemo(config.perm, 'luna', 'Luna Bot')
+    demos.set(demo.who.id, demo)
+    demos.set(other.who.id, other)
+    next = demo.who
+  } else if (mode === 'connectSaved') next = await local('connectSaved')
+  else
+    next = await local(
       'connect',
       mode === 'saved'
-        ? { saved: true, members: on('mi'), content: on('ci') }
+        ? { saved: true, id: value('profilePick'), members: on('mi'), content: on('ci') }
         : { token: value('token'), save: on('save'), members: on('mi'), content: on('ci') },
     )
-  online = true
-  presence = { status: 'online', type: 0, name: '' }
   $('#token').value = ''
-  await switchTo(user.guilds[0]?.id)
-  if (user.warning) notify(user.warning, true)
+  return useAccount(next)
 }
 function title(t, action = '') {
   return `<div class="between"><h3>${t}</h3>${action}</div>`
 }
 const card = (body, kind = '') => `<section class="card stack ${kind}">${body}</section>`
+const flows = createWorkflows({
+  $,
+  btn,
+  ib,
+  esc,
+  title,
+  field,
+  input,
+  num,
+  select,
+  check,
+  on,
+  value,
+  icon,
+  card,
+  info,
+  row,
+  blank,
+  ask,
+  notify,
+  dialog,
+  close,
+  call,
+  context: () => ({ g, user, demo, members }),
+  findCh,
+  pairs,
+  validate,
+  go,
+  date,
+})
+const management = createManagement({
+  $,
+  btn,
+  ib,
+  esc,
+  title,
+  field,
+  input,
+  select,
+  num,
+  check,
+  on,
+  value,
+  icon,
+  card,
+  info,
+  row,
+  blank,
+  ask,
+  notify,
+  dialog,
+  close,
+  call,
+  context: () => ({ g, user, labels }),
+  findCh,
+  date,
+  pairs,
+  validate,
+  go,
+})
+const outbox = createOutbox({
+  $,
+  btn,
+  ib,
+  esc,
+  title,
+  field,
+  input,
+  select,
+  value,
+  icon,
+  card,
+  info,
+  row,
+  blank,
+  ask,
+  notify,
+  dialog,
+  close,
+  call,
+  context: () => ({ g, user, archive }),
+  findCh,
+})
 function compose(quick = false) {
   return card(
     title(
@@ -337,10 +568,10 @@ function compose(quick = false) {
             dest,
             'aria-label="送信先"',
           )}
-    <div class="composer"><textarea id="body" maxlength="2000" rows="${quick ? 4 : 3}" placeholder="メッセージを入力…" aria-label="メッセージ本文"></textarea>
+    <div class="composer"><textarea id="body" maxlength="2000" rows="${quick ? 4 : 3}" placeholder="メッセージを入力…" aria-label="メッセージ本文">${esc(outbox.draft(dest))}</textarea>
     <div class="between"><label class="file" title="ファイルを添付">${icon(Paperclip)}<span id="filename">添付</span><input type="file" id="file" hidden></label>
-    <small id="count">0 / 2,000</small></div></div>
-    <div class="between"><small>メンション通知は無効です</small>${btn('send', '送信', Send, 'primary')}</div>`
+    <small id="count">${outbox.draft(dest).length.toLocaleString()} / 2,000</small></div></div>
+    <div class="between wrap"><div id="quickTools" class="flex">${outbox.tools(dest)}</div>${btn('send', '送信', Send, 'primary')}</div>`
         : blank('送信できるチャンネルがありません。')),
     'compose',
   )
@@ -384,19 +615,23 @@ function vcList(short = false) {
         : ''),
   )
 }
-function home() {
+const statistics = createStatistics({ esc, select, call })
+async function home() {
   const stats = [
     [Users, 'メンバー', g.count, 'purple'],
     [Hash, 'チャンネル', g.channels.length, 'blue'],
     [Shield, 'ロール', g.roles.length, 'pink'],
     [Headphones, 'ボイス参加中', voices().reduce((a, c) => a + c.occupants.length, 0), 'mint'],
   ]
-  return `<section class="banner"><div class="eyebrow">SERVER OVERVIEW</div><h1>${esc(g.name)}</h1>
-    <div class="flex">${icon(Radio, 16)} Bot の最上位ロール &nbsp; ${esc(g.highest)}</div></section>
-    <div class="stats">${stats.map(([i, t, n, s]) => `<div class="card flex"><span class="mini ${s}">${icon(i, 21)}</span><div><small>${t}</small><strong>${n.toLocaleString()}</strong></div></div>`).join('')}</div>
-    <div class="split">${compose(true)}<div id="quickVoice">${vcList(true)}</div></div>`
+  return `<section class="banner"><div class="eyebrow">SERVER OVERVIEW</div><h1 title="${esc(g.name)}">${esc(g.name)}</h1>
+    <div class="flex">${icon(Radio, 16)} Bot の最上位ロール <span class="topRole" title="${esc(g.highest)}">${esc(g.highest)}</span></div></section>
+    <div class="stats">${stats.map(([i, t, n, s]) => `<div class="card flex"><span class="mini ${s}">${icon(i, 21)}</span><div><small>${t}</small><strong class="${n >= 1000000 ? 'largeCount' : ''}">${n.toLocaleString('ja-JP')}</strong></div></div>`).join('')}</div>
+    <div class="split">${compose(true)}<div id="quickVoice">${vcList(true)}</div></div>
+    <div id="homeFavorites">${outbox.favorites()}</div>
+    ${await statistics.page(!!demo)}`
 }
 const archive = createHistory({
+  outbox,
   esc,
   icon,
   ib,
@@ -431,6 +666,42 @@ let installed,
   listenVol = 80,
   preferred = localStorage.orbitVoice || '',
   speed = 1
+const studio = createStudio({
+  $,
+  esc,
+  btn,
+  ib,
+  input,
+  select,
+  field,
+  num,
+  title,
+  check,
+  value,
+  on,
+  dialog,
+  close,
+  row,
+  info,
+  card,
+  icon,
+  call,
+  voiceCall,
+  notify,
+  context: () => ({ g, user, demo, stopEpoch }),
+  decodeTrack,
+  quiet,
+  ask,
+})
+let pressed,
+  outputEpoch = 0,
+  stopEpoch = 0,
+  micEpoch = 0
+function releasePTT() {
+  if (!pressed) return
+  pressed = null
+  muteNow()
+}
 function filterBox(placeholder) {
   return (
     '<div class="finder">' +
@@ -446,12 +717,18 @@ function roomBadge() {
   return btn('tab', g.room?.auto ? '自動読み上げ中' : 'VC 接続中', AudioLines, 'liveLink', 'voice')
 }
 function muteNow() {
-  if (!g?.room?.mic) return
+  pressed = null
+  micEpoch++
   devices.closeMic()
+  if (!g?.room) return
   if (demo) drawRoom(demo.run('mic', { enabled: false }))
   else window.orbit.quiet(g.id, g.room.session, 'mic')
 }
 function quiet(all) {
+  pressed = null
+  micEpoch++
+  outputEpoch++
+  if (all) stopEpoch++
   devices.closeMic()
   devices.closeOutput()
   devices.stopPreview()
@@ -459,7 +736,7 @@ function quiet(all) {
   if (!demo) window.orbit.quiet(g.id, g.room.session, all)
   else {
     demo.run('mic', { enabled: false })
-    demo.run('monitor', { enabled: false })
+    drawRoom(demo.run('monitor', { enabled: false }))
     if (all) {
       demo.run('auto', {})
       demo.run('stop', {})
@@ -485,7 +762,8 @@ function drawRoom(data) {
     el.setAttribute('aria-pressed', String(active))
     el.innerHTML = icon(active ? onIcon : offIcon, 20) + caption + '<b>' + (active ? 'オン' : 'オフ') + '</b>'
   }
-  $('#micInfo').textContent = mic ? (demo ? 'デモ中・マイク未使用' : 'マイクを VC に送信中') : '既定のマイク'
+  drawMicLabel(mic)
+  studio.draw(data)
   if (!mic) $('#micLevel').value = 0
   if (!listen) $('#outLevel').value = 0
   $('#autoSwitch').innerHTML = btn(
@@ -520,6 +798,19 @@ function drawRoom(data) {
       })
       .join('')
   }
+}
+function drawMicLabel(mic) {
+  const key = studio.ptt()
+  $('#mic').disabled = !!key && !mic
+  $('#micInfo').textContent = mic
+    ? demo
+      ? 'デモ中・マイク未使用'
+      : 'マイクを VC に送信中'
+    : key
+      ? key + ' を押して話す'
+      : localStorage.orbitInput
+        ? '選択したマイク'
+        : '既定のマイク'
 }
 function speakers() {
   const people = findCh(g.vc)?.occupants.filter((p) => p.id !== user.id) || []
@@ -562,6 +853,7 @@ async function voice() {
   }
   const source = r.auto?.source || g.vc
   const levels = [0.7, 0.85, 1, 1.15, 1.3, 1.5, 1.75, 2].map((v) => [v, v + ' 倍'])
+  await studio.load(voiceList, levels)
   return `<div class="stack" id="studio">
  <section class="roomHead">
  <div class="between">
@@ -573,7 +865,7 @@ async function voice() {
  <div class="levels">${icon(Volume2, 16)}<input id="listenVol" aria-label="受信音量" type="range" min="0" max="150" value="${listenVol}"><span id="listenPct">${listenVol}%</span><meter id="outLevel" max="1" value="0" aria-label="受信レベル"></meter></div></div>
  <div><button id="mic" data-do="mic" class="device"></button>
  <div class="levels"><small id="micInfo"></small><meter id="micLevel" max="1" value="0" aria-label="マイク入力レベル"></meter></div></div>
- </div></section>
+ </div>${studio.tools()}</section>
  <div class="split speechPanel">
  ${card(
    title(icon(Speech, 21) + ' テキスト読み上げ', '<small id="length">0 / 300</small>') +
@@ -611,6 +903,7 @@ async function voice() {
      `<div class="flex"><input type="file" multiple accept="audio/*" id="audio" aria-label="音楽ファイルを選択">${btn('play', '追加して再生', Play, 'soft')}</div>
     <small>複数選択で同時に開始します。1 曲 3 分以内・20 MB 以下。読み上げ中は音楽の音量を自動で下げます。</small><div id="musicList"></div>`,
  )}
+ ${studio.music()}
  ${card(
    title(
      icon(MessageCircle, 19) + ' VC チャット',
@@ -629,6 +922,7 @@ function speechSettings() {
   return { name: value('synthName'), rate: +value('rate'), names: on('names') }
 }
 async function voiceCall(a, p = {}) {
+  if (!g?.room) throw Error('VC が切断されました。')
   const session = g.room.session
   const result = await call(a, { ...p, session })
   if (g?.room?.session === session) drawRoom(result)
@@ -637,25 +931,46 @@ async function audioAction(a, id) {
   const r = g.room
   if (!r) throw Error('ボイスに接続してください。')
   const args = speechSettings()
+  const output = outputEpoch,
+    playback = stopEpoch
+  const canOutput = () => output === outputEpoch && g?.room?.session === r.session && tab === 'voice'
   switch (a) {
     case 'mic':
       if (r.mic) {
-        devices.closeMic()
-        return voiceCall(a, { enabled: false })
+        return muteNow()
       }
+      if (studio.ptt() && !pressed) return
+      const epoch = ++micEpoch
+      const allowed = () => epoch === micEpoch && g?.room?.session === r.session && tab === 'voice'
       devices.stopPreview()
       if (!demo) {
         await call('prepareMic', { session: r.session })
-        await devices.openMic(server, r.session, () => {
-          if (g?.room?.session === r.session) {
-            quiet(false)
-            notify('マイクの接続が切れたため、送受信を停止しました。', true)
+        try {
+          if (!allowed()) return
+          await devices.openMic(
+            server,
+            r.session,
+            () => {
+              if (g?.room?.session === r.session) {
+                quiet(false)
+                notify('マイクの接続が切れたため、送受信を停止しました。', true)
+              }
+            },
+            allowed,
+          )
+        } finally {
+          try {
+            await local('endProbe')
+          } catch (e) {
+            devices.closeMic()
+            throw e
           }
-        })
+        }
       }
       try {
-        if (g?.room?.session !== r.session) throw Error('接続先が変わりました。')
+        if (!allowed()) return devices.closeMic()
         await voiceCall(a, { enabled: true })
+        if (!allowed()) muteNow()
       } catch (e) {
         devices.closeMic()
         throw e
@@ -673,7 +988,13 @@ async function audioAction(a, id) {
           )
         )
           return
-        await devices.openOutput(listenVol / 100)
+        try {
+          await devices.openOutput(listenVol / 100)
+        } catch (e) {
+          if (!canOutput()) return
+          throw e
+        }
+        if (!canOutput()) return devices.closeOutput()
       }
       try {
         await voiceCall(a, { enabled: true })
@@ -687,9 +1008,12 @@ async function audioAction(a, id) {
       const text = value('say').trim()
       if (a === 'preview') {
         if (r.mic) throw Error('試聴する前にマイクをオフにしてください。')
-        return devices.playPreview(
-          await local('preview', { ...args, text: text || 'こんにちは。読み上げ音声のテストです。' }),
-        )
+        const wav = await local('preview', {
+          ...args,
+          text: studio.read(text || 'こんにちは。読み上げ音声のテストです。'),
+        })
+        if (canOutput()) return devices.playPreview(wav)
+        return
       }
       if (!text) throw Error('読み上げる文章を入力してください。')
       await voiceCall(a, { ...args, text })
@@ -700,6 +1024,7 @@ async function audioAction(a, id) {
     case 'auto': {
       const channel = r.auto ? null : value('source')
       if (channel && !demo && args.name === 'bouyomi') await local('bouyomiCheck')
+      if (playback !== stopEpoch || g?.room?.session !== r.session) return
       if (
         channel &&
         channel !== g.vc &&
@@ -756,6 +1081,7 @@ async function audioAction(a, id) {
 async function play() {
   const el = $('#audio'),
     files = [...el.files],
+    playback = stopEpoch,
     session = g.room.session
   if (!files.length || files.some((f) => f.size > 20 * 1024 * 1024))
     throw Error('1 曲 20 MB 以下の音声ファイルを選択してください。')
@@ -764,6 +1090,7 @@ async function play() {
   const tracks = []
   for (const file of files) {
     tracks.push(await decodeTrack(ctx, file))
+    if (playback !== stopEpoch) return
     if (g?.room?.session !== session) throw Error('VC が変更されたため再生を中止しました。')
   }
   await voiceCall('play', { tracks })
@@ -803,7 +1130,7 @@ function channels() {
           row(
             icon(c.voice ? Volume2 : c.type === 4 ? Folder : c.type === 5 ? Megaphone : Hash) +
               info(c.name, [findCh(c.parent)?.name, typeName(c.type)].filter(Boolean).join(' / ')),
-            (c.text ? btn('openHistory', '履歴', History, '', c.id) : '') +
+            (c.text ? outbox.star(c.id) + btn('openHistory', '履歴', History, '', c.id) : '') +
               ([0, 5, 15, 16].includes(c.type) ? ib('threads', 'スレッドの一覧', ThreadsIcon, c.id) : '') +
               btn('access', '権限', Shield, '', c.id) +
               ib('editChannel', '編集', Pencil, c.id) +
@@ -940,7 +1267,13 @@ function roleOf(id) {
 }
 function roles() {
   return card(
-    title('ロール一覧', btn('editRole', '新規作成', Plus, 'primary')) +
+    title(
+      'ロール一覧',
+      '<div class="flex">' +
+        btn('guardChoose', '権限シミュレーター', Eye) +
+        btn('editRole', '新規作成', Plus, 'primary') +
+        '</div>',
+    ) +
       filterBox('ロールを検索') +
       '<p>Bot の最上位ロール「' +
       esc(g.highest) +
@@ -1102,7 +1435,7 @@ function manage(id) {
   const rs = g.roles.filter((r) => r.editable && r.id !== g.id)
   dialog(
     m.name + ' を管理',
-    `<div id="person" data-id="${esc(id)}" class="flex">${avatar(m)}${info('@' + m.tag, m.id)}</div>
+    `<div id="person" data-id="${esc(id)}" class="flex">${avatar(m)}${info('@' + m.tag, m.id)}${btn('guardPerson', '権限を確認', Eye, '', m.id)}</div>
     ${field('監査ログに残す理由（任意）', input('reason', '', 'maxlength="300"'))}
     <div class="group stack">${title('ニックネームとロール')}
     <div class="flex">${input('nick', m.nick, 'maxlength="32" placeholder="ニックネーム"')}${action('nick', '変更', Pencil, !m.manageable && m.id !== user.id)}</div>
@@ -1123,7 +1456,7 @@ function manage(id) {
     <div class="flex">${action('mute', m.mute ? 'マイクを解除' : 'マイクをミュート', MicOff)}${action('deaf', m.deaf ? 'スピーカーを解除' : 'スピーカーをミュート', Headphones)}</div></div>`
         : ''
     }
-    <div class="group stack">${title('モデレーション')}
+    <div class="group stack">${title('モデレーション', m.bot ? '' : btn('flowWarnings', '警告ポイント', TriangleAlert, 'soft', m.id))}
     ${m.until > Date.now() ? '<small>タイムアウト期限　' + date(m.until) + '</small>' : ''}
     <div class="flex">${select(
       'duration',
@@ -1411,7 +1744,97 @@ async function threadList(id, active = true, pages = []) {
     true,
   )
 }
+function updateBox(status) {
+  const version = esc(status.version)
+  const descriptions = {
+    disabled: demo ? 'デモでは実際の更新は行いません。' : '自動更新は Windows インストール版で利用できます。',
+    idle: 'GitHub Releases の正式版を確認します。',
+    checking: '更新を確認しています…',
+    current: '現在のバージョンをお使いいただけます。新しい正式版はありません。',
+    available: 'v' + version + ' が利用できます。',
+    downloading: 'v' + version + ' をダウンロード中 ・ ' + (status.percent || 0) + '%',
+    ready:
+      'v' +
+      version +
+      ' の準備ができました。' +
+      (status.auto ? 'アプリ終了時に適用します。' : '「更新して再起動」で適用できます。'),
+    installing: '再起動の準備をしています…',
+    invalid: '更新情報が正しくないため、ダウンロードを中止しました。',
+    error: '更新できません。通信環境と配布状況を確認して再試行してください。',
+    missing: '最新版の更新ファイルがまだ配布されていません。',
+  }
+  const { phase } = status
+  return (
+    '<small>' +
+    descriptions[phase] +
+    '</small>' +
+    (phase === 'ready'
+      ? btn('updateApp', '更新して再起動', RefreshCw, 'soft', 'install')
+      : phase === 'available'
+        ? btn('updateApp', 'ダウンロード', ArrowRight, 'soft', 'download')
+        : ['checking', 'downloading', 'installing', 'disabled'].includes(phase)
+          ? ''
+          : btn('updateApp', '更新を確認', RefreshCw, 'soft', 'check'))
+  )
+}
 async function action(a, id) {
+  if (a.startsWith('guard')) return management.action(a, id)
+  if (a === 'desktop') {
+    const prefs = demo ? demoDesktop || { canStart: true, canConnect: true } : await local('desktop')
+    const status = demo ? { phase: 'disabled' } : await local('updateStatus')
+    dialog(
+      'アプリ設定 ・ Orbit ' + config.version,
+      (demo ? '<p class="note">デモでは Windows の設定は変更しません。</p>' : '') +
+        check('tray', '閉じるボタンでタスクトレイに常駐する', prefs.tray) +
+        '<small>閉じるとマイクと受信は停止します。投稿予約・自動管理・音楽・読み上げは継続します。終了するにはトレイの Orbit を右クリックしてください。</small>' +
+        check('startup', 'Windows へのログイン時に Orbit を起動', prefs.startup) +
+        (!prefs.canStart ? '<small>インストール版で利用できます。</small>' : '') +
+        check('reconnect', '起動時に保存済みの Bot に自動接続', prefs.reconnect && prefs.canConnect) +
+        (!prefs.canConnect
+          ? '<small>接続画面で「この PC に暗号化して保存」を有効にして接続してください。</small>'
+          : '') +
+        check('notifications', 'Bot の通信が切れたら Windows に通知する', prefs.notifications) +
+        check('shortcuts', 'グローバルショートカットを有効にする', prefs.shortcuts) +
+        '<small>Ctrl + Alt + O で Orbit を表示、M で全マイクをミュート、S で全 Bot のマイク・受信・再生・自動読み上げを停止します。</small>' +
+        check('updates', '最新版を自動でダウンロードして終了時に適用する', prefs.updates) +
+        '<small>起動時と 6 時間ごとに GitHub を確認します。トレイ常駐時は終了するまで更新しません。</small>' +
+        '<div id="updateStatus" class="between" aria-live="polite">' +
+        updateBox(status) +
+        '</div>',
+      btn('saveDesktop', '設定を保存', Save, 'primary'),
+    )
+    $('#startup').disabled = !prefs.canStart
+    $('#reconnect').disabled = !prefs.canConnect
+    $('#updates').disabled = status.phase === 'disabled'
+    return
+  }
+  if (a === 'updateApp' && !demo) {
+    if (id === 'install' && !confirm('すべての Bot を切断し、更新して Orbit を再起動しますか？')) return
+    const status = await local('updateApp', { action: id })
+    if ($('#updateStatus')) $('#updateStatus').innerHTML = updateBox(status)
+    return
+  }
+  if (a === 'saveDesktop') {
+    const data = {
+      tray: on('tray'),
+      startup: on('startup'),
+      reconnect: on('reconnect'),
+      notifications: on('notifications'),
+      shortcuts: on('shortcuts'),
+      updates: on('updates'),
+    }
+    if (demo) demoDesktop = { ...data, canStart: true, canConnect: true }
+    else config.desktop = await local('saveDesktop', data)
+    close()
+    return notify('アプリ設定を保存しました。')
+  }
+  if (a.startsWith('flow')) return flows.action(a, id)
+  if (a.startsWith('out')) return outbox.action(a, id)
+  if (a.startsWith('studio')) {
+    await studio.action(a, id)
+    if (a === 'studioSaveDevices' && g?.room) drawMicLabel(g.room.mic)
+    return
+  }
   if (a === 'bouyomiHelp') {
     return dialog(
       '棒読みちゃん連携',
@@ -1663,35 +2086,68 @@ async function action(a, id) {
       return
     }
     case 'saved':
+    case 'connectSaved':
     case 'connect':
     case 'demo':
       return connect(a)
     case 'forget':
-      if (!confirm('この PC に保存した接続情報を削除しますか？')) return
-      await call('forget')
-      config.saved = false
-      login()
+    case 'botForget': {
+      if (!confirm('選択した Bot の接続情報をこの PC から削除しますか？ 現在の接続は維持します。')) return
+      const profiles = await local('forget', { id: id || value('profilePick') })
+      if (user) {
+        user.profiles = profiles
+        return accountDialog()
+      }
+      config = await local('init')
+      return login()
+    }
+    case 'accounts':
+      if (!demo) user.profiles = await local('accounts')
+      return accountDialog()
+    case 'botAdd': {
+      const next = await local('connect', {
+        token: value('addToken'),
+        save: on('addSave'),
+        members: on('addMembers'),
+        content: on('addContent'),
+      })
+      $('#addToken').value = ''
+      return useAccount(next)
+    }
+    case 'botActivate': {
+      if (demo) return useAccount(demos.get(id).who)
+      const profile = profileList().find((t) => t.id === id)
+      const next = await local(profile?.connected ? 'activate' : 'connect', { id, saved: true })
+      return useAccount(next)
+    }
+    case 'botDisconnect':
+    case 'logoutAll':
+    case 'logout': {
+      if (demo) return useAccount(null)
+      const target = id || user.id
+      const all = a === 'logoutAll'
+      const name = profileList().find((p) => p.id === target)?.name || user.name
+      if (!confirm((all ? 'すべての Bot' : '「' + name + '」') + ' を切断し、参加中の VC から退出しますか？'))
+        return
+      const result = await local(all ? 'logoutAll' : 'logout', { id: target })
+      if (result && target !== user.id) {
+        user.profiles = result.profiles
+        if ($('#botPick')) $('.botStrip').outerHTML = botStrip()
+        presences.delete(target)
+        return accountDialog()
+      }
+      const prior = user.id
+      await useAccount(result || null)
+      presences.delete(prior)
       return
-    case 'logout':
-      if (!demo && !confirm('すべてのボイスチャンネルから退出し、Bot を切断しますか？')) return
-      quiet(true)
-      if (!demo) await call('logout')
-      user = demo = g = server = null
-      members = []
-      archive.reset()
-      chatLog = []
-      bans = []
-      settings = null
-      config = await call('init')
-      toast.hidden = true
-      login()
-      return
+    }
     case 'tab':
       return go(id)
     case 'refresh':
       return refresh()
     case 'send': {
-      const content = value('body').trim(),
+      const submitted = value('body'),
+        content = submitted.trim(),
         f = $('#file').files[0]
       if (!content && !f) throw Error('本文またはファイルを指定してください。')
       if (f?.size === 0) throw Error('0 バイトのファイルは添付できません。')
@@ -1699,11 +2155,12 @@ async function action(a, id) {
       const p = { channel: dest, content }
       if (f) p.file = { name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) }
       await call('send', p)
-      $('#body').value = ''
-      $('#file').value = ''
-      $('#filename').textContent = '添付'
-      $('#count').textContent = '0 / 2,000'
-      notify('# ' + findCh(dest).name + ' に送信しました。')
+      outbox.clearSent(p.channel, submitted)
+      if (f && $('#file')?.files[0] === f && dest === p.channel) {
+        $('#file').value = ''
+        $('#filename').textContent = '添付'
+      }
+      notify('# ' + (findCh(p.channel)?.name || p.channel) + ' に送信しました。')
       return
     }
     case 'leave':
@@ -1827,6 +2284,9 @@ document.addEventListener('click', (e) => {
 })
 document.addEventListener('input', (e) => {
   const el = e.target
+  if (el.closest('#outbox')) return outbox.preview()
+  if (el.id === 'body') outbox.remember(dest, el.value)
+  if (el.id === 'histBody') outbox.remember(archive.channel(), el.value)
   if (el.id === 'say') $('#length').textContent = el.value.length + ' / 300'
   if (el.id === 'listenVol') {
     listenVol = +el.value
@@ -1850,6 +2310,20 @@ document.addEventListener('change', (e) => {
   if (el.dataset.track)
     return run(() => voiceCall('trackVolume', { id: el.dataset.track, value: +el.value / 100 }))
   switch (el.id) {
+    case 'statPeriod':
+    case 'statMetric':
+      return statistics.change(el)
+    case 'profilePick': {
+      const profile = config.profiles.find((p) => p.id === el.value)
+      $('#mi').checked = !!profile?.members
+      $('#ci').checked = !!profile?.content
+      break
+    }
+    case 'botPick': {
+      const id = el.value
+      el.value = user.id
+      return run(() => action('botActivate', id))
+    }
     case 'threadSource':
       return run(() => threadList(el.value, threadActive))
     case 'historyChannel':
@@ -1866,15 +2340,22 @@ document.addEventListener('change', (e) => {
     case 'sendVol':
       run(() => voiceCall('volume', { value: +el.value / 100 }))
       break
-    case 'server':
-      run(() => switchTo(el.value))
-      break
+    case 'server': {
+      const next = el.value
+      el.value = server || ''
+      return run(() => switchTo(next))
+    }
     case 'dest':
-      if (busy) {
+      if (busy || ($('#file').files.length && !confirm('添付を解除してチャンネルを変更しますか？'))) {
         el.value = dest
         break
       }
       dest = el.value
+      $('#body').value = outbox.draft(dest)
+      $('#file').value = ''
+      $('#filename').textContent = '添付'
+      $('#count').textContent = outbox.draft(dest).length.toLocaleString() + ' / 2,000'
+      $('#quickTools').innerHTML = outbox.tools(dest)
       break
     case 'type':
       channelFields()
@@ -1884,15 +2365,31 @@ document.addEventListener('change', (e) => {
       break
   }
 })
+window.addEventListener('blur', releasePTT)
+document.addEventListener('keyup', (e) => {
+  if (pressed && e.code === pressed) releasePTT()
+})
 document.addEventListener('keydown', (e) => {
   if (e.ctrlKey && e.shiftKey && e.code === 'KeyM') {
     e.preventDefault()
     return muteNow()
   }
+  if (tab === 'voice' && g?.room && !modal.open && !e.isComposing && !e.repeat) {
+    if (studio.ptt() && e.code === studio.ptt() && !busy && !pressed && !g.room.mic) {
+      e.preventDefault()
+      pressed = e.code
+      return run(() => audioAction('mic'))
+    }
+    if (e.altKey && !e.ctrlKey && !e.shiftKey && /^Digit[1-8]$/.test(e.code)) {
+      e.preventDefault()
+      return run(() => studio.action('studioPad', e.code.slice(-1)))
+    }
+  }
   if (e.key !== 'Enter' || e.isComposing) return
   const a = {
     histBody: e.ctrlKey ? 'histSend' : null,
     histTerm: 'histSearch',
+    projectSearch: 'guardSearch',
     jumpId: 'histById',
     jumpDate: 'histByDate',
     histAuthor: 'histApply',
@@ -1912,7 +2409,19 @@ modal.addEventListener('cancel', (e) => {
   if (!busy) close()
 })
 window.orbit.listen((event, data) => {
+  if (event === 'updateStatus' && !demo) {
+    if ($('#updateStatus')) $('#updateStatus').innerHTML = updateBox(data)
+    else if (data.phase === 'ready')
+      notify('Orbit v' + data.version + ' の準備ができました。アプリ設定で確認できます。')
+    return
+  }
+  if (event === 'quiet') return data === 'mic' ? muteNow() : quiet(data === 'stop')
   if (!user || demo) return
+  if (event === 'accounts') {
+    user.profiles = data
+    if ($('#botPick')) $('.botStrip').outerHTML = botStrip()
+    return
+  }
   if (event === 'newPost') return archive.changed(data)
   if (event === 'sound') {
     if (tab === 'voice' && data.guild === server && g?.room?.session === data.session && g.room.listen)
@@ -1932,6 +2441,10 @@ window.orbit.listen((event, data) => {
     if (!data.listen && g.room.listen) devices.closeOutput()
     if (data.session === g.room.session) drawRoom(data)
     else {
+      outputEpoch++
+      stopEpoch++
+      micEpoch++
+      pressed = null
       devices.closeMic()
       devices.closeOutput()
       devices.stopPreview()
@@ -1944,12 +2457,11 @@ window.orbit.listen((event, data) => {
     if ($('#online')) $('#online').innerHTML = status()
   }
   if (event === 'error') notify(data, true)
+  if (event === 'notice') notify(data)
   if (event === 'guilds') {
     user.guilds = data
-    if (!g || !data.some((x) => x.id === server)) {
-      if (modal.open) close()
-      run(() => switchTo(data[0]?.id))
-    } else if ($('#server')) $('#server').innerHTML = opts(pairs(data), server)
+    pendingGuilds = user
+    syncGuilds()
   }
   if (event === 'voice' && data === server) {
     refreshVoice()
@@ -1979,6 +2491,8 @@ function refreshVoice() {
 run(async () => {
   config = await call('init')
   login()
+  if (config.desktop.problem) notify(config.desktop.problem, true)
+  if (config.saved && config.desktop.reconnect) await connect('connectSaved')
 })
 
 let presence,

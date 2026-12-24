@@ -74,10 +74,7 @@ test('Reader hides spoiler text and timestamp markup instead of reading them alo
 test('Reader truncation never splits a surrogate pair', () => {
   const body = chatText({ ...sample, content: 'あ'.repeat(119) + '😀' + 'い'.repeat(10) })
   assert.equal(body, 'あ'.repeat(119) + '😀、以下省略')
-  const name = chatText(
-    { ...sample, member: { displayName: 'あ'.repeat(31) + '😀x' }, content: 'hi' },
-    true,
-  )
+  const name = chatText({ ...sample, member: { displayName: 'あ'.repeat(31) + '😀x' }, content: 'hi' }, true)
   assert.equal(name, 'あ'.repeat(31) + '😀さん、hi')
 })
 test('Chat is scoped, encrypted channel session switches reset queue and inputs', async (t) => {
@@ -137,6 +134,23 @@ test('Receive opt-in gates Opus decoding and microphone input is bounded', async
   assert.ok(room.frames.length <= 5)
   room.setMic(false)
   assert.equal(room.frames.length, 0)
+})
+test('Muting a microphone while the connection is unavailable discards buffered packets immediately', async (t) => {
+  const { room, fake } = roomFixture(t)
+  room.setMic(true)
+  room.accept(Buffer.alloc(1920))
+  fake.state.status = 'connecting'
+  await pause(80)
+  room.setMic(false)
+  assert.equal(room.frames.length, 0)
+  assert.equal(room.player.state.status, 'idle')
+  assert.equal(room.stream, null)
+  fake.state.status = 'ready'
+  room.playMusic([music('other track', 0, 0, 100)])
+  room.setMic(true)
+  room.setMic(false)
+  assert.notEqual(room.player.state.status, 'idle')
+  assert.equal(room.tracks.length, 1)
 })
 function music(name, left, right, frames = 10) {
   const pcm = Buffer.alloc(frames * 3840)
@@ -202,4 +216,53 @@ test('Opus playback continues when stopping just one track', async (t) => {
   assert.ok(packets.length > count)
   room.stopMusic()
   assert.equal(room.state().playing, false)
+})
+test('Sequential playback, loop, fades and skip are independent of other simultaneous sounds', (t) => {
+  const { room } = roomFixture(t)
+  t.mock.method(room, 'start', () => {})
+  t.mock.method(room.encoder, 'encode', (buf) => buf)
+  const tracks = [music('A', 3000, 0, 2), music('B', 0, 5000, 1)]
+  room.startPlaylist({ tracks, loop: true, fade: 0 })
+  assert.equal(room.mix().readInt16LE(0), 3000)
+  room.mix()
+  assert.equal(room.state().playlist.index, 1)
+  assert.equal(room.mix().readInt16LE(2), 5000)
+  assert.equal(room.state().playlist.index, 0)
+  room.playMusic([music('effect', 2000, 0, 8)])
+  room.advancePlaylist()
+  assert.equal(room.mix().readInt16LE(0), 1000)
+  room.fadePlaylist()
+  room.mix()
+  room.mix()
+  assert.equal(room.state().playlist, null)
+  assert.equal(room.tracks[0].name, 'effect')
+  room.stopMusic()
+  room.startPlaylist({ tracks, fade: 1 })
+  const start = room.mix().readInt16LE(0)
+  assert.ok(start > 0 && start < 3000 && room.mix().readInt16LE(0) < start)
+  room.mix()
+  assert.equal(room.state().playing, false)
+  assert.throws(() => room.startPlaylist({ tracks: new Array(13).fill(tracks[0]), fade: 1 }))
+})
+test('Join and leave announcements use voice overrides and dictionary, ignore bots and respect opt-out', (t) => {
+  const { room } = roomFixture(t)
+  t.mock.method(room, 'next', () => {})
+  const member = { id: 'person', displayName: 'Amy', user: { bot: false } }
+  room.configure({
+    announce: true,
+    people: [{ id: 'person', name: 'special', rate: 1.5 }],
+    dictionary: [['Amy', 'エイミー']],
+  })
+  room.announce(member, true)
+  room.announce({ ...member, user: { bot: true } }, true)
+  room.announce(member, false)
+  room.setAuto('chat')
+  room.chat({ ...sample, author: { id: 'person' }, content: 'Amy' })
+  assert.equal(room.pending.length, 3)
+  assert.equal(room.pending[0].text, 'エイミーさんが参加しました。')
+  assert.equal(room.pending[1].text, 'エイミーさんが退出しました。')
+  assert.equal(room.pending[2].text, 'エイミー')
+  assert.ok(room.pending.every((p) => p.rate === 1.5 && p.name === 'special'))
+  room.configure({})
+  assert.equal(room.pending.length, 1)
 })

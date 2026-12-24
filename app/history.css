@@ -32,6 +32,88 @@
   height: calc(100vh - 105px);
   min-height: 530px;
 }
+dialog:has(#outbox) {
+  width: min(960px, 94vw);
+}
+dialog:has(#outbox) section {
+  padding-block: 16px;
+}
+#outbox > .stack {
+  min-width: 0;
+  max-height: calc(88vh - 194px);
+  overflow-y: auto;
+  padding: 3px 10px 6px 3px;
+  scrollbar-gutter: stable;
+}
+#outbox > .stack > * {
+  flex-shrink: 0;
+}
+#out-color {
+  width: 54px;
+  height: 32px;
+}
+#outPreview {
+  overflow-wrap: anywhere;
+}
+.mockPost > * {
+  flex-shrink: 0;
+}
+.mockPost,
+.embedPreview {
+  border-radius: 9px;
+  position: relative;
+  background: var(--bg);
+  padding: 12px 15px;
+  overflow-wrap: anywhere;
+}
+.embedPreview {
+  background: var(--card);
+  overflow: hidden;
+}
+.embedPreview > svg {
+  position: absolute;
+  inset: 0 auto 0 0;
+}
+.embedPreview > img {
+  max-height: 140px;
+  object-fit: contain;
+  border-radius: 6px;
+}
+.mockPost {
+  max-height: 250px;
+  overflow-y: auto;
+}
+.mockPost .tag {
+  max-width: 100%;
+  white-space: normal;
+}
+.mockPost .message {
+  white-space: pre-wrap;
+}
+.batchPost {
+  padding: 10px;
+  border-bottom: 1px solid var(--edge);
+  cursor: pointer;
+}
+.batchPost:has(:checked) {
+  background: #d44a6215;
+}
+#homeFavorites:empty {
+  display: none;
+}
+.favoriteLink {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+button.starred svg {
+  fill: var(--tone);
+  color: var(--tone);
+}
+#quickTools {
+  gap: 6px;
+}
 .historyTools,
 .historyBottom {
   padding: 16px 20px 0;
@@ -370,7 +452,14 @@
 .histSend:focus-within {
   border-color: var(--accent);
 }
+#postTools {
+  flex: 0 0 auto;
+  gap: 4px;
+}
 #histBody {
+  flex: 1 1 0;
+  min-width: 0;
+  width: auto;
   border: 0;
   background: none;
   line-height: 1.55;
