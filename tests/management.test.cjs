@@ -120,6 +120,28 @@ test('Backup recreate order and remapping preserve grants, unrelated channels an
   assert.equal(planRestore(target, structure(g), mapping).actions.length, 0)
   assert.throws(() => planRestore(target, { guild: 'other' }))
 })
+test('Restore judges role editability by the current state, not the backup', () => {
+  const g = server()
+  g.roles.find((r) => r.id === 'a').editable = false
+  const saved = structure(g)
+  // The bot was promoted after the backup, so the role is editable now.
+  g.roles.find((r) => r.id === 'a').editable = true
+  g.roles.find((r) => r.id === 'a').name = 'renamed'
+  let plan = planRestore(saved, structure(g), {})
+  assert.ok(plan.actions.some((a) => a.kind === 'role' && a.source === 'a'))
+  // A deleted role is recreated even if it was not editable at backup time.
+  g.roles = g.roles.filter((r) => r.id !== 'a')
+  plan = planRestore(saved, structure(g), {})
+  assert.ok(plan.actions.some((a) => a.kind === 'role' && a.source === 'a' && !a.existing))
+  // A role that is still not editable stays skipped.
+  const g2 = server()
+  const saved2 = structure(g2)
+  g2.roles.find((r) => r.id === 'admin').name = 'renamed-admin'
+  plan = planRestore(saved2, structure(g2), {})
+  assert.ok(!plan.actions.some((a) => a.source === 'admin'))
+  assert.ok(plan.skipped.some((s) => s.includes('admin')))
+})
+
 test('No channel is recreated with missing role restrictions or missing category', async () => {
   const g = server(),
     saved = structure(g)
