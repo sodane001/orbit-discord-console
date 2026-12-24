@@ -169,6 +169,17 @@ test('Unreadable credentials stay untouched until the user explicitly removes th
   assert.equal(fs.existsSync(file), false)
   assert.equal(accounts.unreadable, false)
 })
+test('Connecting without saving keeps the matching saved profile', async (t) => {
+  const { accounts, file } = fixture(t, {
+    profiles: [{ id: '1', name: 'One', token: 'secret1' }],
+  })
+  const before = fs.readFileSync(file)
+  await accounts.connect({ token: 'secret1' })
+  assert.equal(accounts.hasSaved, true)
+  assert.equal(accounts.list()[0].saved, true)
+  assert.deepEqual(fs.readFileSync(file), before)
+})
+
 test('A completed login cannot recreate a session after the window closed or reloaded', async (t) => {
   const { accounts, finish, created } = fixture(t)
   const job = accounts.connect({ token: 'waiting', save: true })
