@@ -86,7 +86,7 @@ function planRestore(saved, current, mapping = {}) {
   for (const r of saved.roles) {
     const old = current.roles.find((v) => v.id === resolve(r.id))
     const fields = r.id === current.guild ? ['permissions'] : [...roleProps, 'position']
-    if (r.managed || !r.editable || (old && !old.editable)) {
+    if (r.managed || (old && !old.editable)) {
       if (!old || diff(r, old, fields).length) skipped.push(r.name + '（編集対象外のロール）')
       continue
     }
