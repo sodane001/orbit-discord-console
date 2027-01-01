@@ -177,6 +177,10 @@ test('Raid mode preserves stricter limits, survives restart and never overwrites
   assert.equal((await applyRaid(fresh, adapter)).changed, 4)
   assert.ok(invites)
   assert.ok(BigInt(readRule(g.channels[1], g.id).allow) & P.ManageMessages)
+  const denied = BigInt(readRule(g.channels[1], g.id).deny)
+  assert.ok(denied & P.CreatePublicThreads)
+  assert.ok(denied & P.CreatePrivateThreads)
+  assert.equal(denied & P.ManageThreads, 0n)
   assert.equal(g.channels[2].rateLimitPerUser, 120)
   g.channels[1].rateLimitPerUser = 1000
   const restored = await applyRaid(persisted, adapter, true)
