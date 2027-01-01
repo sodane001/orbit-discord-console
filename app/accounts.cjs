@@ -154,7 +154,7 @@ class Accounts {
         if (p.saved || p.save) {
           const account = { id: info.id, name: info.name, avatar: info.avatar, token, members, content }
           this.persist([account, ...remaining])
-        } else if (remaining.length !== this.saved.length) this.persist(remaining)
+        }
       } catch {
         warning = '接続情報の保存・更新に失敗しました。'
       }
