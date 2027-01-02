@@ -60,6 +60,16 @@ test('Reader ignores bots, webhooks, system messages, empty content and shortens
   assert.equal(chatText({ ...sample, content: '確認 https://example.org' }, true), 'みきさん、確認 リンク')
   assert.match(chatText({ ...sample, content: 'あ'.repeat(200) }), /以下省略$/)
 })
+test('Reader keeps the text that directly follows a link', () => {
+  for (const [content, spoken] of [
+    ['<https://example.org/a>を見てください。明日までです', 'リンク を見てください。明日までです'],
+    ['https://example.org/a?b=1、これ見て', 'リンク 、これ見て'],
+    ['「https://example.org」が落ちてます', '「 リンク 」が落ちてます'],
+    ['[公式サイト](https://example.org)をどうぞ', '公式サイト リンク をどうぞ'],
+    ['[資料](<https://example.org/a_(b)>)を読んで', '資料 リンク を読んで'],
+  ])
+    assert.equal(chatText({ ...sample, content }), spoken)
+})
 test('Reader hides spoiler text and timestamp markup instead of reading them aloud', () => {
   assert.equal(
     chatText({ ...sample, content: '秘密は ||答えは42|| です' }, true),

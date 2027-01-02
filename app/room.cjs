@@ -24,7 +24,9 @@ function chatText(m, names) {
     .replace(/```[\s\S]*?```/g, ' コード ')
     .replace(/\|\|[\s\S]*?\|\|/g, ' ［スポイラー］ ')
     .replace(/<t:\d+(?::[tTdDfFR])?>/g, ' 時刻 ')
-    .replace(/https?:\/\/\S+/gi, ' リンク ')
+    .replace(/\[([^[\]]+)\]\(<?https?:\/\/(?:[^\s()<>]|\([^\s()<>]*\))+>?\)/gi, ' $1 リンク ')
+    // Japanese text often follows a URL without a space, so stop at the first non-ASCII character.
+    .replace(/<?https?:\/\/[!-;=?-~]+>?/gi, ' リンク ')
     .replace(/<a?:(\w+):\d+>/g, ' $1 ')
     .replace(/<[@#][!&]?\d+>/g, ' メンション ')
     .replace(/\s+/g, ' ')
